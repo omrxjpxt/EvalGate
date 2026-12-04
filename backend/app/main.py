@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Awaitable, Callable
+
+import structlog
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.errors import (
+    APIError,
+    api_error_handler,
+    error_json_response,
+    validation_error_handler,
+)
+from app.api.v1.health import router as health_router
+from app.api.v1.router import api_v1_router
+from app.core.config import Settings, get_settings
+from app.core.redaction import redact_value
+
+logger = structlog.get_logger(__name__)
+
+
+def _scrub_log_event(
+    _logger: object,
+    _method_name: str,
+    event_dict: structlog.types.EventDict,
+) -> structlog.types.EventDict:
+    return {key: redact_value(val) for key, val in event_dict.items()}
+
+
+def configure_logging(log_level: str) -> None:
+    level = getattr(logging, log_level.upper(), logging.INFO)
+    structlog.configure(
+        processors=[
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.stdlib.add_log_level,
+            _scrub_log_event,
+            structlog.processors.JSONRenderer(),
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(level),
+        cache_logger_on_first_use=True,
+    )
+
+
+def create_app(settings_override: Settings | None = None) -> FastAPI:
+    settings = settings_override or get_settings()
+    configure_logging(settings.log_level)
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        docs_url="/docs",
+        redoc_url="/redoc",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allow_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-Id"],
+        expose_headers=["X-Request-Id"],
+    )
+
+    @app.middleware("http")
+    async def request_context_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:14]}"
+        request.state.request_id = req_id
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logger.exception("unhandled_request_error", request_id=req_id, error=str(exc))
+            return error_json_response(
+                request,
+                status_code=500,
+                code="INTERNAL_ERROR",
+                message="An unexpected internal error occurred.",
+            )
+        response.headers.setdefault("X-Request-Id", req_id)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
+
+    app.add_exception_handler(APIError, api_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
+
+    app.include_router(health_router)
+    app.include_router(api_v1_router)
+    return app
+
+
+app = create_app()

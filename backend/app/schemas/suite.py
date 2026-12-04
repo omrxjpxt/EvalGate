@@ -1,0 +1,82 @@
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import Field
+
+from app.schemas.common import CamelModel
+
+TestCaseCategory = Literal[
+    "citations",
+    "json-schema",
+    "security",
+    "rag-grounding",
+    "refactor",
+]
+ContractType = Literal["JSON Schema", "Grounded Prose", "Code Patch"]
+CaseLastPrStatus = Literal["REGRESSED", "IMPROVED", "PASS", "FAIL"]
+
+
+class SuiteInfoDTO(CamelModel):
+    slug: str
+    name: str
+    active_version: str
+
+
+class DatasetVersionDTO(CamelModel):
+    version: str
+    case_count: int
+    is_active: bool
+    created_at: datetime
+
+
+class SuiteVersionsResponse(CamelModel):
+    suite: SuiteInfoDTO
+    versions: list[DatasetVersionDTO]
+
+
+class GoldenTestCaseDTO(CamelModel):
+    id: str
+    title: str
+    category: TestCaseCategory
+    weight: Literal["Critical", "Standard"]
+    version: str
+    question: str
+    context_hint: str
+    expected_facts: list[str]
+    contract_type: ContractType
+    json_schema: str | None = None
+    rubric: str
+    last_pr_status: CaseLastPrStatus
+
+
+class TestCaseListResponse(CamelModel):
+    version: str
+    items: list[GoldenTestCaseDTO]
+    total: int
+
+
+class CreateTestCaseRequest(CamelModel):
+    title: str = Field(min_length=1, max_length=200)
+    category: TestCaseCategory
+    weight: Literal["Critical", "Standard"] = "Standard"
+    version: str | None = None
+    question: str = Field(min_length=1)
+    context_hint: str = "src/"
+    expected_facts: list[str] = Field(default_factory=list)
+    contract_type: ContractType = "Grounded Prose"
+    json_schema: str | dict[str, Any] | None = None
+    rubric: str = "5: Accurate and grounded."
+
+
+class CreateTestCaseResponse(CamelModel):
+    item: GoldenTestCaseDTO
+
+
+class ImportJsonlRequest(CamelModel):
+    jsonl: str
+    version: str | None = None
+
+
+class ImportJsonlResponse(CamelModel):
+    imported_count: int
+    items: list[GoldenTestCaseDTO]

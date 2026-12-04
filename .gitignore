@@ -1,0 +1,31 @@
+# Repo instructions & local environment secrets
+AGENTS.md
+.env
+.env.*
+!.env.example
+
+# Python / Backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Frontend / Next.js
+.next/
+frontend/.next/
+frontend/node_modules/
+frontend/out/
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+*.swp

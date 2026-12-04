@@ -1,0 +1,35 @@
+import re
+from typing import Any
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(Authorization:\s*Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), "[REDACTED]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
+    (re.compile(r"\beg_live_[A-Za-z0-9_\-]+"), "[REDACTED]"),
+    (
+        re.compile(r"((?:postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/]+:)[^@\s/]+(@)"),
+        r"\1[REDACTED]\2",
+    ),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub API keys, bearer tokens, GitHub tokens, and DSN passwords synchronously."""
+    cleaned = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    return cleaned
+
+
+def redact_value(value: Any) -> Any:
+    """Recursively sanitize nested dicts/lists prior to structured log emission."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        return {k: redact_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_value(v) for v in value]
+    return value
