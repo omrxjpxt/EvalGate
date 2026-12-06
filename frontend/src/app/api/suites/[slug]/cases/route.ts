@@ -1,17 +1,25 @@
 import type { NextRequest } from "next/server";
-import { guardMutation } from "@/lib/bff/guards";
-import { proxyBackendJson } from "@/lib/bff/config";
+import {
+  parseValidResourceIdParam,
+  proxyBackendJson,
+} from "@/lib/bff/config";
+import { guardMutation, readBoundedRequestBody } from "@/lib/bff/guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const MAX_CASE_BODY_BYTES = 128 * 1024;
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await params;
+  const validated = parseValidResourceIdParam(slug, "suite slug");
+  if (!validated.ok) return validated.response;
+
   const qs = req.nextUrl.searchParams.toString();
-  const base = `/api/v1/suites/${encodeURIComponent(slug)}/cases`;
+  const base = `/api/v1/suites/${encodeURIComponent(validated.value)}/cases`;
   const path = qs ? `${base}?${qs}` : base;
 
   return proxyBackendJson(path, {
@@ -32,12 +40,17 @@ export async function POST(
   if (blocked) return blocked;
 
   const { slug } = await params;
-  const body = await req.text();
+  const validated = parseValidResourceIdParam(slug, "suite slug");
+  if (!validated.ok) return validated.response;
+
+  const bodyResult = await readBoundedRequestBody(req, MAX_CASE_BODY_BYTES);
+  if (!bodyResult.ok) return bodyResult.response;
+
   return proxyBackendJson(
-    `/api/v1/suites/${encodeURIComponent(slug)}/cases`,
+    `/api/v1/suites/${encodeURIComponent(validated.value)}/cases`,
     {
       method: "POST",
-      body,
+      body: bodyResult.body,
       contentType: req.headers.get("content-type") ?? "application/json",
       requestId: req.headers.get("x-request-id"),
     }

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { buildRunHref } from "@/lib/path-safety";
 import type { CaseOutcomeTick } from "@/lib/types";
 
 export function CaseBarcode({
@@ -141,7 +142,7 @@ export function CaseBarcode({
                 </button>
               ) : (
                 <Link
-                  href={`/runs/${runId}?case=${tick.caseId}`}
+                  href={buildRunHref(runId, tick.caseId)}
                   aria-label={`${tick.caseId}: ${tick.title} (${tick.status})`}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onFocus={() => setHoveredIdx(idx)}

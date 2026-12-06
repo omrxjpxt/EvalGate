@@ -24,7 +24,7 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
 | :--- | :--- | :--- |
 | **PR Author** | Verify prompt/model/chunking changes do not regress quality or break JSON schemas; diagnose exact failing test cases rapidly. | GitHub PR Comment, `/` Runs Explorer, `/runs/[id]` Diff Inspector |
 | **AI Tech Lead / Reviewer** | Curate versioned golden suites (`TC-001`..`TC-025`), tighten JSON Schema contracts, and tune blocking merge policy thresholds. | `/suites` Test Suites, `/policies` Gate Policy |
-| **CI Runner (`evalgate/action@v1`)** | Trigger evaluations deterministically on PR events (`opened`, `synchronize`, `reopened`), wait/report status check verdicts, and block failing merges. | `POST /api/v1/runs`, GitHub Commit Statuses & PR Comments |
+| **CI Runner (`.github/workflows/evalgate-pr-gate.yml`)** | Trigger evaluations deterministically on PR events (`opened`, `synchronize`, `reopened`), wait/report status check verdicts, and block failing merges. | `POST /api/v1/runs` via `.github/scripts/evalgate_gate.py`, GitHub Commit Statuses & PR Comments |
 
 ---
 
@@ -61,7 +61,7 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
   - Displays run `label`, `title`, `model · chunking`, compact `.FAIL` schema error badge when `schemaErrors > 0`, borderless branch chip (`<code>`), pass rate + delta (`%`), p95 latency + delta (`ms`), cost + delta (`%`), `StatusPill` (`PASS`, `FAIL`, `RUNNING`, `CANCELLED`), and compact timestamp / live progress (`15/25`). Superseded force-push commits cleanly transition to `CANCELLED` without polluting the `Failed` regression filter.
   - Clicking selects a run in the right sticky inspector; double-clicking navigates to `/runs/[id]`.
 - **Sticky Inspector (`.side2`):**
-  - Displays `<StatusPill /> · <label> · <author>` + time, run `<h2>` title, candidate branch & SHA `→` `baselineBranch@baselineSha`, failure `.chips` (`ruleViolations` tags), full-width `Open side-by-side diff →` CTA, 3-column `.stats` strip (`Pass rate`, `p85`/`p95` latency, `Est. cost`), interactive `N cases` outcome barcode, and `Top regressions` deep-links (`/runs/[id]?case=TC-xxx`).
+  - Displays `<StatusPill /> · <label> · <author>` + time, run `<h2>` title, candidate branch & SHA `→` `baselineBranch@baselineSha`, failure `.chips` (`ruleViolations` tags), full-width `Open side-by-side diff →` CTA, 3-column `.stats` strip (`Pass rate`, `p95 latency`, `Est. cost`), interactive `N cases` outcome barcode, and `Top regressions` deep-links (`/runs/[id]?case=TC-xxx`).
 - **Global Shell Controls (`AppShell`):**
   - `⌘K` Quick Jump palette searches Views, Evaluation Runs, and Golden Suite Cases (`/suites?case=TC-xxx`).
   - `Run eval` modal triggers `POST /api/v1/runs` with target branch, candidate model, and chunking strategy, immediately inserting a `RUNNING` row that polls/streams progress until terminal verdict (`PASS` or `FAIL`).
@@ -79,10 +79,10 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
   - Segmented version switcher (e.g., `v2.4`, `v2.3`, `v2.2`) showing exact case counts (`25`, `22`, `19`), category segmented filter (`all`, `citations`, `json-schema`, `security`, `rag-grounding`, `refactor`), and search across `id`, `title`, `question`, and `expectedFacts`.
 - **Detail Inspector:**
   - Renders selected `GoldenTestCase`: `id` (`TC-001`), `weight` (`Critical` | `Standard`), `category`, `contractType` (`JSON Schema` | `Grounded Prose` | `Code Patch`), `lastPrStatus`, `question`, `contextHint`, `expectedFacts[]`, copyable formatted Draft 2020-12 JSON Schema viewer (e.g. `CitationPayload.v2`, `RefactorPlan.v1`, `SecurityAuditFinding.v1`), and grading `rubric`.
-- **Creation & Bulk Import Drawer (`.dr`):**
+- **Creation & Bulk Import Drawer (`.dr-panel`):**
   - Slide-over drawer supporting two modes:
     - **Single Case Form:** Title, category, weight, contract type, question, context hint, expected facts (newline-delimited), JSON Schema editor (validated as JSON), and rubric -> `POST /api/v1/suites/{slug}/cases`.
-    - **Import JSONL:** Paste JSONL payload with live client + server line-by-line validation preview -> `POST /api/v1/suites/{slug}/cases/import`.
+    - **Import JSONL:** Paste JSONL payload with live client + server line-by-line validation preview -> `POST /api/v1/suites/{slug}/import` (also aliased at `/cases/import`).
 
 ### Route 4: `/policies` — Gate Policy Configurator
 - **Grouped Controls:**
@@ -90,9 +90,9 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
   2. **Performance, Cost & Contracts:** `p95LatencyCeilingMs` (100–30,000ms), `maxCostIncreasePct` (0–500%), `strictJsonSchema` (boolean toggle), `requireGroundedCitations` (boolean toggle).
   3. **GitHub Branch Protection:** `protectedBranch`, `statusCheckContext`, `triggerEvents`.
 - **Live PR Preview & Actions:**
-  - Any threshold tweak immediately recomputes pass/fail status against the latest PR comparison (`run-pr-42` vs `run-main-41` in demo/default preview or real run via `POST /policy/preview`).
-  - Switches between **Rendered** GitHub PR check table and raw **Markdown** (`<!-- evalgate:report -->`), plus copyable `evalgate/action@v1` workflow YAML.
-  - `Save Policy` persists settings via `PUT /api/v1/projects/{slug}/policy` so subsequent runs enforce updated floors.
+  - Any threshold tweak immediately recomputes pass/fail status client-side against the loaded PR comparison (e.g., `run-pr-42` vs `run-main-41` in the seeded workspace).
+  - Switches between **Rendered** GitHub PR check table and raw **Markdown** (`<!-- evalgate:report -->`), plus copyable `.github/workflows/evalgate-pr-gate.yml` workflow YAML calling `.github/scripts/evalgate_gate.py`.
+  - `Save Policy` persists settings via `PUT /api/policies` (proxied to `PUT /api/v1/policies`) so subsequent runs enforce updated floors.
 
 ---
 
@@ -102,6 +102,6 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
 | :--- | :--- |
 | **Determinism & Testability** | `mock-deterministic` provider completes a 25-case smoke run in `< 2s` locally with zero outbound network calls. |
 | **Fail-Closed Policy** | Any unhandled grading/worker failure transitions the run to `verdict: "FAIL"` with diagnostic violation tag rather than falsely passing a PR. |
-| **Anti-Enumeration** | Unknown or cross-project resource IDs consistently return `404 RUN_NOT_FOUND` (not `403`). |
+| **Anti-Enumeration** | Unknown or cross-project resource IDs consistently return `404` (`RUN_NOT_FOUND`, `PROJECT_NOT_FOUND`, etc.) rather than `403`. |
 | **Secret Safety** | API keys stored strictly as salted SHA-256 hashes; bearer/API secrets redacted synchronously before DB trace or log writes. |
 | **API Performance** | Read endpoints (`GET /runs`, `GET /runs/{id}`, `GET /suites`, `GET /policy`) respond `< 150ms` p95 at 1,000 historical runs via composite PostgreSQL indexes. |

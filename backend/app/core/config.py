@@ -1,10 +1,22 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+
+
+def normalize_async_database_url(raw_url: str) -> str:
+    """Normalize postgres:// and postgresql:// DSNs to postgresql+asyncpg://."""
+    cleaned = raw_url.strip()
+    lowered = cleaned.lower()
+    if lowered.startswith("postgres://"):
+        return f"postgresql+asyncpg://{cleaned[len('postgres://'):]}"
+    if lowered.startswith("postgresql://"):
+        return f"postgresql+asyncpg://{cleaned[len('postgresql://'):]}"
+    return cleaned
 
 
 class Settings(BaseSettings):
@@ -38,6 +50,28 @@ class Settings(BaseSettings):
     allow_insecure_target_http: bool = False
     case_concurrency: int = 5
     default_project_slug: str = "acme/codebase-ai"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: Any) -> Any:
+        if isinstance(value, SecretStr):
+            return SecretStr(normalize_async_database_url(value.get_secret_value()))
+        if isinstance(value, str):
+            return normalize_async_database_url(value)
+        return value
+
+    @field_validator("cors_allow_origins", mode="after")
+    @classmethod
+    def _reject_wildcard_cors_origin(cls, origins: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for origin in origins:
+            trimmed = origin.strip().rstrip("/")
+            if not trimmed:
+                continue
+            if trimmed == "*":
+                raise ValueError("Wildcard '*' is not permitted in cors_allow_origins.")
+            cleaned.append(trimmed)
+        return cleaned or ["http://localhost:3000"]
 
 
 @lru_cache(maxsize=1)

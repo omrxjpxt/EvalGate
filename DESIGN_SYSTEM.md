@@ -49,7 +49,7 @@ All four routes (`/`, `/runs/[id]`, `/suites`, `/policies`) share a unified `#fb
 - **Inner `.stats` strip:** `border-radius: 14px`, `border: 1px solid var(--ln)`
 - **Pills, buttons, inputs, `.seg` controls, active nav links:** `border-radius: 99px`
 - **Inline `<code>` chips:** `border-radius: 6px`, borderless `background: color-mix(in srgb, var(--mut) 15%, transparent)`
-- **Slide-over drawer (`.dr`):** `border-radius: 24px 0 0 24px`, `box-shadow: -24px 0 60px rgba(20, 24, 40, .14)`
+- **Slide-over drawer (`.dr-panel`):** `border-radius: 24px 0 0 24px`, `box-shadow: -24px 0 60px rgba(20, 24, 40, .14)`
 - **Active `.seg button.on` thumb:** `box-shadow: 0 1px 3px rgba(0, 0, 0, .14)`
 
 ---

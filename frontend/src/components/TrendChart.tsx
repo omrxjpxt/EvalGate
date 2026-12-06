@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { buildRunHref } from "@/lib/path-safety";
 import type { EvalRun } from "@/lib/types";
 
 type MetricMode = "passRate" | "p95Latency";
@@ -125,7 +126,8 @@ export function TrendChart({
     };
 
     return runs.map((run, idx) => {
-      const val = isPass ? run.passRate : run.p95LatencyMs;
+      const rawVal = isPass ? run.passRate : run.p95LatencyMs;
+      const val = Number.isFinite(rawVal) ? rawVal : minY;
       return {
         run,
         idx,
@@ -322,7 +324,7 @@ export function TrendChart({
           onMouseMove={handleSvgMouseMove}
           onClick={() => {
             if (activePoint) {
-              router.push(`/runs/${activePoint.run.id}`);
+              router.push(buildRunHref(activePoint.run.id));
             }
           }}
           aria-label={
@@ -441,12 +443,12 @@ export function TrendChart({
                 onBlur={() => setHoveredIdx(null)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  router.push(`/runs/${p.run.id}`);
+                  router.push(buildRunHref(p.run.id));
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    router.push(`/runs/${p.run.id}`);
+                    router.push(buildRunHref(p.run.id));
                   }
                 }}
               >

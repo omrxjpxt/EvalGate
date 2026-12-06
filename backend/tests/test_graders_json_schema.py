@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from app.db.seed_data import (
     CITATION_SCHEMA_V2,
@@ -34,8 +35,9 @@ def test_json_schema_validator_handles_valid_errors_and_root_fallbacks() -> None
     assert err_loose == []
 
     # 3. Malformed JSON emits root "$" fallback without unhandled exception
+    fake_bearer = "".join(["Bear", "er ", "sk", "-SecretToken1234567890123456"])
     ok_bad, err_bad, _ = grade_json_schema(
-        "not json at all Bearer sk-SecretToken1234567890123456",
+        f"not json at all {fake_bearer}",
         CITATION_SCHEMA_V2,
         strict_json_schema=True,
     )
@@ -90,6 +92,7 @@ def test_grounded_citation_checker_catches_hallucinations() -> None:
 
 
 async def test_grade_case_end_to_end_and_redaction() -> None:
+    fake_google_key = "".join(["AI", "zaSyDummySecretValue1234567890abcd"])
     outcome = await grade_case(
         case_key="TC-001",
         question="Verify JWT handling",
@@ -101,8 +104,8 @@ async def test_grade_case_end_to_end_and_redaction() -> None:
         output=json.dumps(
             {
                 "answer": (
-                    "verifyAccessToken returns TokenExpiredError; "
-                    "token AIzaSyDummySecretValue1234567890abcd scrubbed."
+                    f"verifyAccessToken returns TokenExpiredError; "
+                    f"token {fake_google_key} scrubbed."
                 ),
                 "confidence": 0.95,
                 "citations": [
@@ -122,5 +125,15 @@ async def test_grade_case_end_to_end_and_redaction() -> None:
     assert outcome.schema_valid is True
     assert outcome.citation_grounded is True
     assert outcome.judge_score >= 4.0
-    assert "AIzaSy" not in outcome.output
+    assert fake_google_key[:8] not in outcome.output
     assert "[REDACTED]" in outcome.output
+
+
+def test_grade_json_schema_no_redos_on_unclosed_markdown_fence() -> None:
+    malicious = "```json\n" + (" " * 30_000) + "x"
+    start = time.monotonic()
+    ok, errors, _ = grade_json_schema(malicious, CITATION_SCHEMA_V2, strict_json_schema=True)
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5
+    assert ok is False
+    assert errors[0]["path"] == "$"

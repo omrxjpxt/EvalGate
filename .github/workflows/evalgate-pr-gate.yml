@@ -7,8 +7,13 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
 concurrency:
-  group: evalgate-${{ github.event.pull_request.number || github.ref }}
+  group: evalgate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,24 +24,33 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
+        timeout-minutes: 3
         with:
           python-version: "3.12"
 
       - name: Trigger EvalGate run and enforce merge gate
+        timeout-minutes: 12
+        shell: bash
         env:
           EVALGATE_API_URL: ${{ vars.EVALGATE_API_URL }}
           EVALGATE_API_KEY: ${{ secrets.EVALGATE_API_KEY }}
-          FRONTEND_BASE_URL: ${{ vars.EVALGATE_FRONTEND_URL || 'http://localhost:3000' }}
+          FRONTEND_BASE_URL: ${{ vars.EVALGATE_FRONTEND_URL || vars.FRONTEND_BASE_URL || 'http://localhost:3000' }}
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
           AUTHOR: ${{ github.actor }}
-          SUITE_NAME: codebase-ai-core
+          SUITE_NAME: ${{ vars.EVALGATE_SUITE_NAME || 'codebase-ai-core' }}
           PROVIDER: ${{ vars.EVALGATE_PROVIDER || 'mock-deterministic' }}
           MODEL: ${{ vars.EVALGATE_MODEL || 'mock-deterministic' }}
           CHUNKING: ${{ vars.EVALGATE_CHUNKING || 'regex-512' }}
-        run: python3 .github/scripts/evalgate_gate.py
+          TIMEOUT_SEC: ${{ vars.EVALGATE_TIMEOUT_SEC || '600' }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/evalgate_gate.py

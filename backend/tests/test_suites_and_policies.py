@@ -135,3 +135,44 @@ async def test_policies_get_and_put_and_project_meta(
     meta = meta_resp.json()
     assert meta["fullName"] == "acme/codebase-ai"
     assert meta["baselineSha"] == "a81c4f2"
+
+
+async def test_suites_import_caps_and_field_bounds(
+    client: AsyncClient,
+    seeded_api_key: str,
+) -> None:
+    headers = {"Authorization": f"Bearer {seeded_api_key}"}
+
+    # Oversized contextHint (> 255 DB column length) is rejected cleanly as 422 instead of 500
+    long_ctx_resp = await client.post(
+        "/api/v1/suites/codebase-ai-core/cases",
+        headers=headers,
+        json={
+            "title": "Long context check",
+            "category": "citations",
+            "question": "Check length bounds",
+            "contextHint": "src/" + ("a" * 300),
+            "contractType": "Grounded Prose",
+        },
+    )
+    assert long_ctx_resp.status_code == 422
+
+    # > 1 MiB JSONL import is rejected with 413 PAYLOAD_TOO_LARGE
+    huge_body = "x" * 1_100_000
+    too_big = await client.post(
+        "/api/v1/suites/codebase-ai-core/import",
+        headers={**headers, "Content-Type": "text/plain"},
+        content=huge_body,
+    )
+    assert too_big.status_code == 413
+    assert too_big.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+    # > 500 JSONL lines is rejected with 422 VALIDATION_ERROR
+    many_lines = "\n".join(json.dumps({"title": f"Case {i}", "question": "Q"}) for i in range(501))
+    too_many = await client.post(
+        "/api/v1/suites/codebase-ai-core/import",
+        headers=headers,
+        json={"jsonl": many_lines, "version": "v2.4"},
+    )
+    assert too_many.status_code == 422
+    assert too_many.json()["error"]["code"] == "VALIDATION_ERROR"

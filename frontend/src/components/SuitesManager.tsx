@@ -387,6 +387,10 @@ export function SuitesManager({
 
   const handleImportJsonl = async () => {
     if (jsonlPreview.parsed.length === 0 || saving) return;
+    if (new TextEncoder().encode(jsonlInput).length > 1024 * 1024) {
+      setJsonlServerError("JSONL payload exceeds 1 MiB maximum import size.");
+      return;
+    }
     setSaving(true);
     setJsonlServerError(null);
 

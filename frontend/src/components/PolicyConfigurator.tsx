@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ApiClientError, saveGatePolicyBff } from "@/lib/api-client";
+import { buildRunHref, sanitizeHttpOriginUrl } from "@/lib/path-safety";
 import type { EvalRun, GatePolicy, ProjectMeta } from "@/lib/types";
 import { StatusPill } from "./StatusPill";
 import { CheckIcon, ChevronRightIcon, CopyIcon } from "./icons";
@@ -147,7 +148,17 @@ export function PolicyConfigurator({
     };
   }, []);
 
-  const branchName = policy.protectedBranch.trim() || "main";
+  const branchName = (policy.protectedBranch.trim() || "main").replace(
+    /[\r\n]+/g,
+    " "
+  );
+  const safeFrontendBaseUrl = sanitizeHttpOriginUrl(
+    frontendBaseUrl,
+    "http://localhost:3000"
+  );
+  const safeCheckContext = policy.statusCheckContext.replace(/[\r\n]+/g, " ");
+  const safeSuiteName = projectMeta.suiteName.replace(/[\r\n]+/g, " ");
+  const safeSuiteVersion = projectMeta.suiteVersion.replace(/[\r\n]+/g, " ");
 
   const liveChecks = useMemo(() => {
     if (!sampleRun) {
@@ -284,7 +295,7 @@ export function PolicyConfigurator({
 
   const markdownSource = useMemo(() => {
     if (!sampleRun) {
-      return `<!-- evalgate:report -->\n### EvalGate Check\n\nNo completed evaluation runs yet for \`${projectMeta.suiteName} ${projectMeta.suiteVersion}\`.`;
+      return `<!-- evalgate:report -->\n### EvalGate Check\n\nNo completed evaluation runs yet for \`${safeSuiteName} ${safeSuiteVersion}\`.`;
     }
     const verdictHeader = liveChecks.allPassed
       ? "### EvalGate Check: PASS"
@@ -296,7 +307,7 @@ export function PolicyConfigurator({
       "<!-- evalgate:report -->",
       verdictHeader,
       "",
-      `Comparing \`${sampleRun.label}@${sampleRun.commitSha}\` (\`${sampleRun.model}\` · \`${sampleRun.chunking}\`) against ${baselineRef} on suite \`${projectMeta.suiteName} ${projectMeta.suiteVersion}\`.`,
+      `Comparing \`${sampleRun.label}@${sampleRun.commitSha}\` (\`${sampleRun.model}\` · \`${sampleRun.chunking}\`) against ${baselineRef} on suite \`${safeSuiteName} ${safeSuiteVersion}\`.`,
       "",
       `| Metric | ${branchName} | ${sampleRun.label} | Delta | Policy | Status |`,
       "| :--- | ---: | ---: | ---: | :--- | :--- |",
@@ -305,17 +316,17 @@ export function PolicyConfigurator({
           `| ${r.name} | ${r.baseline} | ${r.candidate} | ${r.delta} | ${r.rule} | ${r.passed ? "PASS" : "FAIL"} |`
       ),
       "",
-      `Context: \`${policy.statusCheckContext}\` · [Inspect side-by-side diffs in EvalGate](${frontendBaseUrl}/runs/${sampleRun.id})`,
+      `Context: \`${safeCheckContext}\` · [Inspect side-by-side diffs in EvalGate](${safeFrontendBaseUrl}${buildRunHref(sampleRun.id)})`,
     ];
     return lines.join("\n");
   }, [
     liveChecks,
     branchName,
-    policy.statusCheckContext,
+    safeCheckContext,
     sampleRun,
-    projectMeta.suiteName,
-    projectMeta.suiteVersion,
-    frontendBaseUrl,
+    safeSuiteName,
+    safeSuiteVersion,
+    safeFrontendBaseUrl,
   ]);
 
   const workflowYaml = `name: EvalGate PR Check
@@ -336,7 +347,7 @@ jobs:
         env:
           EVALGATE_API_URL: \${{ vars.EVALGATE_API_URL }}
           EVALGATE_API_KEY: \${{ secrets.EVALGATE_API_KEY }}
-          SUITE_NAME: ${projectMeta.suiteName}
+          SUITE_NAME: ${safeSuiteName}
         run: python3 .github/scripts/evalgate_gate.py`;
 
   const handleSave = async () => {
@@ -898,7 +909,7 @@ jobs:
                   <div className="mt-3 pt-3.5 border-t border-[var(--ln)] flex items-center justify-between gap-2 text-[13px]">
                     <code className="truncate">{policy.statusCheckContext}</code>
                     <Link
-                      href={`/runs/${sampleRun.id}`}
+                      href={buildRunHref(sampleRun.id)}
                       className="inline-flex items-center gap-1 font-semibold text-[var(--ink)] hover:underline underline-offset-2 shrink-0"
                     >
                       <span>Inspect diffs</span>

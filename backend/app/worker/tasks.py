@@ -48,7 +48,11 @@ async def publish_run_event(
         payload = json.dumps({"event": event_name, "data": data})
         await redis_client.publish(run_events_channel(run_id), payload)
     except Exception as exc:
-        logger.warning("redis_publish_failed", run_id=str(run_id), error=str(exc))
+        logger.warning(
+            "redis_publish_failed",
+            run_id=str(run_id),
+            error=redact_secrets(str(exc)),
+        )
 
 
 async def _is_run_cancelled(

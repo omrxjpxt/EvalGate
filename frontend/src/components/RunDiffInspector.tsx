@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { fetchRunDetailBff } from "@/lib/api-client";
+import { isValidResourceId } from "@/lib/path-safety";
 import type {
   CaseComparison,
   CaseOutcomeTick,
@@ -106,7 +107,11 @@ export function RunDiffInspector({
 
   // Direct SSE listener when opening a RUNNING run detail route directly.
   useEffect(() => {
-    if (run.verdict !== "RUNNING" || typeof EventSource === "undefined") {
+    if (
+      run.verdict !== "RUNNING" ||
+      typeof EventSource === "undefined" ||
+      !isValidResourceId(initialRun.id)
+    ) {
       return;
     }
 

@@ -13,7 +13,7 @@
 
 ```mermaid
 flowchart LR
-  CI["GitHub Actions (evalgate/action@v1)"] -->|"POST /api/v1/runs (Bearer API Key)"| API["FastAPI App (/backend)"]
+  CI["GitHub Actions (evalgate-pr-gate.yml)"] -->|"POST /api/v1/runs (Bearer API Key)"| API["FastAPI App (/backend)"]
   UI["Next.js 15 Dashboard (/frontend)"] -->|"Server Components / BFF Fetch"| API
   API -->|"Async SQLAlchemy + asyncpg"| PG[("PostgreSQL 16")]
   API -->|"Enqueue run_evaluation"| RD[("Redis 7 (ARQ Queue)")]
@@ -77,15 +77,15 @@ sequenceDiagram
 
 ## 3. Core Backend Components (`/backend`)
 
-### 3.1 FastAPI Application & Next.js BFF Boundary (`app/api`)
+### 3.1 FastAPI Application & Next.js BFF Boundary (`app/api/v1`, `app/schemas`)
 - **Serialization Boundary (`CamelModel`):** Python domain & ORM models use idiomatic `snake_case`, while Pydantic response schemas inherit a shared `CamelModel(BaseModel)` configured with `alias_generator=to_camel, populate_by_name=True`. Every response JSON payload matches TypeScript types in `/frontend/src/lib/types.ts` cleanly (`EvalRun`, `GoldenTestCase`, `GatePolicy`, `CaseComparison`, `SideResult`, `SchemaValidationError`, `CaseOutcomeTick`).
 - **Async Data Access:** Async SQLAlchemy 2.0 `AsyncSession` backed by `asyncpg` connection pooling; schema migrations managed exclusively via Alembic (`alembic upgrade head`).
 - **Live Run Progress (`SSE` Passthrough + Polling):**
   - Primary dashboard polls `GET /api/v1/runs` or `GET /api/v1/runs/{id}`.
   - Real-time updates stream via `GET /api/v1/runs/{id}/stream`, proxied through Next.js App Router Route Handler (`/app/api/runs/[id]/stream/route.ts`) using `export const runtime = "nodejs"; export const dynamic = "force-dynamic";` and direct `return new Response(upstream.body, ...)` passthrough with `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`. Upstream fetches forward `request.signal` via `AbortController` so closing a browser tab immediately closes FastAPI/Redis listeners. Backend emits `: keepalive\n\n` every `15s`.
-  - Next.js BFF mutating routes (`POST /api/runs`, `POST /api/suites/*`, `PUT /api/policy`) enforce SameSite `Origin` validation, HTTP-only operator session cookie verification (`EVALGATE_DASHBOARD_SECRET`, with explicit local-only `EVALGATE_ALLOW_DEMO_MUTATIONS=true` opt-in), and Redis per-IP rate limiting before forwarding `EVALGATE_API_KEY` server-side.
+  - Next.js BFF mutating routes (`POST /api/runs`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) enforce `Sec-Fetch-Site` and SameSite `Origin`/`Referer` validation, HTTP-only operator session cookie verification (`EVALGATE_DASHBOARD_SECRET`, with explicit non-prod `EVALGATE_ALLOW_DEMO_MUTATIONS=true` opt-in; defaults `false` in `.env.example` / `frontend/.env.example`), streaming body caps (`413`), and atomic Redis ZSET sliding-window per-IP rate limiting before forwarding `EVALGATE_API_KEY` server-side.
 
-### 3.2 Redis + ARQ Async Worker (`app/workers`)
+### 3.2 Redis + ARQ Async Worker (`app/worker`)
 - **Job Dispatch:** `run_evaluation(ctx, run_id: str)` dequeued from Redis (`queue_name = "evalgate"`).
 - **Rapid Force-Push Superseding & Deduplication:**
   - Duplicate triggers for the exact same `(project_id, commit_sha, dataset_version_id, model, chunking)` while `verdict == 'RUNNING'` return `409 RUN_ALREADY_ACTIVE` (enforced by partial unique index).
@@ -93,7 +93,7 @@ sequenceDiagram
   - Inside `run_evaluation`, the worker checks `eval_runs.verdict` before launching each queued case batch and again before finalizing aggregates/GitHub sync—immediately exiting cleanly without overwriting verdicts or posting PR comments if cancelled.
 - **Idempotent Resume & Per-Case Retry Policy:**
   - On start or ARQ job restart, the worker queries existing `test_case_id`s in `eval_results WHERE eval_run_id = :run_id` and executes **only** missing test cases (`INSERT ... ON CONFLICT (eval_run_id, test_case_id) DO NOTHING`) so partial crashes (e.g., 22/25 completed) never double-bill completed cases.
-  - Transient HTTP `429`/`5xx`/timeout retries run **per case** (`max_case_tries = 4`, exponential backoff + jitter: `~5s`, `20s`, `60s`) rather than aborting sibling cases. If all 4 attempts fail for a single case, the worker persists a deterministic failure `eval_result` (`verdict = "FAIL"`, `judge_score = 1.00`, `judge_rationale = "Provider failed after 4 retry attempts: <sanitized error>"`) so remaining cases still produce full diagnostics.
+  - Transient HTTP `429`/`5xx`/timeout retries run **per case** (`MAX_CASE_TRIES = 4`, exponential backoff `DEFAULT_RETRY_DELAYS = (0.5, 2.0, 5.0)`s + up to 20% jitter) rather than aborting sibling cases. If all 4 attempts fail for a single case, the worker persists a deterministic failure `eval_result` (`verdict = "FAIL"`, `judge_score = 1.00`, `judge_rationale = "Provider failed after retries: <sanitized error>"`) so remaining cases still produce full diagnostics.
 - **Stale Run Heartbeat & Reaper Cron:**
   - Worker updates `eval_runs.last_heartbeat_at = now()` after each persisted case result.
   - Scheduled ARQ cron `reap_stale_runs` runs every `60s`, finding `WHERE verdict = 'RUNNING' AND last_heartbeat_at < now() - interval '5 minutes'`, marking them `verdict = 'FAIL'` (`rule_violations = ["Worker heartbeat expired after unexpected crash/timeout"]`), and reporting `failure` commit status (fail-closed).
@@ -106,7 +106,7 @@ All providers implement a unified async protocol returning `ProviderResponse(out
 3. **`MockDeterministicProvider` (`mock-deterministic`):** Zero-network provider seeded by `(case_key, branch, commit_sha, model, chunking)` so test suites and smoke checks execute deterministically in milliseconds—capable of reproducing passing runs (`main`), schema/grounding regressions (`feat/ast-chunking-flash`), and improvements cleanly.
 4. **`HttpEndpointProvider`:** Used when an evaluation specifies a `targetUrl` for an external RAG/agent service under test (e.g., ephemeral PR preview deployment). Issues a standardized JSON request `{caseId, question, contextHint, chunking}` after passing [SECURITY.md](./SECURITY.md) SSRF resolution pinning.
 
-### 3.4 Three-Stage Grading & Diff Engine (`app/grading`)
+### 3.4 Three-Stage Grading & Diff Engine (`app/services/graders.py`, `app/services/diff_engine.py`)
 
 Each test case passes sequentially through up to three graders before producing a `SideResult`:
 
@@ -151,15 +151,10 @@ Given `eval_results` for a run and the project's `gate_policies` row:
   8. `not policy.blockOnCriticalRegression or regressedCriticalCount == 0`
 - Any failed rule appends a formatted diagnostic string to `eval_runs.rule_violations` and sets `verdict = "FAIL"`.
 
-### 3.5 GitHub Action & PR Reporter (`app/integrations/github.py`)
-- **Action Trigger (`.github/workflows/evalgate.yml`):**
-  ```yaml
-  - uses: evalgate/action@v1
-    with:
-      suite: codebase-ai-core
-      context: "evalgate / codebase-ai-core"
-      api-key: ${{ secrets.EVALGATE_API_KEY }}
-  ```
+### 3.5 GitHub Action & PR Reporter (`app/services/github_reporter.py`)
+- **Action Trigger (`.github/workflows/evalgate-pr-gate.yml` + `.github/scripts/evalgate_gate.py`):**
+  - Triggers on `pull_request` (`opened`, `synchronize`, `reopened`) and `push` to `main`.
+  - Runs the zero-dependency Python stdlib gate script `.github/scripts/evalgate_gate.py`, which calls `POST /api/v1/runs`, polls `GET /api/v1/runs/{id}` until terminal verdict (`PASS`, `FAIL`, or `CANCELLED`), writes `$GITHUB_STEP_SUMMARY`, and fails the workflow when `verdict == "FAIL"`.
 - **Per-PR Serialization & Stale Head Guard:**
   - Before writing to GitHub, the worker acquires a short Redis lock `gh:pr_lock:{project_id}:{pr_number}` (`TTL = 15s`) so rapid force-pushes never race duplicate comment creates.
   - Inside the lock, verify this run is still the latest non-cancelled PR run (`ORDER BY created_at DESC LIMIT 1`); stale runs abort sync immediately and record `github_sync_status = "skipped_stale"`.
@@ -170,23 +165,28 @@ Given `eval_results` for a run and the project's `gate_policies` row:
 
 ---
 
-## 4. Proposed Repository & Runtime Layout
+## 4. Repository & Runtime Layout
 
 ```text
 Evalgate/
-├── docker-compose.yml          # postgres:16, redis:7, backend-api, backend-worker, frontend
-├── frontend/                   # Next.js 15 App Router (Design A)
+├── .github/
+│   ├── scripts/evalgate_gate.py    # Zero-dependency Python CI runner & step summary writer
+│   └── workflows/evalgate-pr-gate.yml
+├── docker-compose.yml              # 127.0.0.1-bound postgres:16 (5433) + redis:7 (6379) & optional app profile
+├── frontend/                       # Next.js 15 App Router (Design A) + BFF routes
 └── backend/
+    ├── Dockerfile                  # Multi-stage python:3.12-slim non-root (10001) image
+    ├── .dockerignore
     ├── pyproject.toml
-    ├── alembic/                # PostgreSQL migrations
+    ├── alembic/                    # PostgreSQL migrations
     ├── app/
-    │   ├── core/               # config, security, redaction, ssrf, logging
-    │   ├── db/                 # async engine, ORM models, seed script
-    │   ├── schemas/            # Pydantic v2 CamelModel DTOs matching types.ts
-    │   ├── api/v1/             # runs, suites, policies, projects, health routers
-    │   ├── providers/          # gemini, openai_compat, mock_deterministic, http_endpoint
-    │   ├── grading/            # json_schema, citations, llm_judge, diff_engine, policy_engine
-    │   ├── integrations/       # github PR comment + status client
-    │   └── workers/            # ARQ WorkerSettings & run_evaluation task
-    └── tests/                  # unit, integration, security, mock e2e smoke
+    │   ├── core/                   # config, security, redaction, ssrf
+    │   ├── db/                     # async engine, session, seed & seed_data
+    │   ├── models/                 # SQLAlchemy 2.0 ORM models
+    │   ├── schemas/                # Pydantic v2 CamelModel DTOs matching types.ts
+    │   ├── api/v1/                 # runs, suites, policies, health routers
+    │   ├── providers/              # gemini, openai_compat, mock_deterministic, http_endpoint
+    │   ├── services/               # graders, diff_engine, runs_presenter, github_reporter
+    │   └── worker/                 # ARQ WorkerSettings & run_evaluation / reap_stale_runs tasks
+    └── tests/                      # pytest unit, integration, security, SSRF, and worker tests
 ```

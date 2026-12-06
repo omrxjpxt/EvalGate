@@ -6,6 +6,7 @@ import {
   fetchGatePolicy,
   fetchRunDetail,
 } from "@/lib/api-server";
+import { isValidResourceId } from "@/lib/path-safety";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,9 @@ export default async function RunDetailPage({
   searchParams: Promise<{ case?: string }>;
 }) {
   const { id } = await params;
+  if (!isValidResourceId(id)) {
+    notFound();
+  }
   const { case: initialCaseId } = await searchParams;
 
   try {

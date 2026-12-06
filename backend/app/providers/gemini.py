@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -11,6 +12,7 @@ from app.core.redaction import redact_secrets
 from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
 
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+_SAFE_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,119}$")
 
 
 def _estimate_gemini_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
@@ -70,6 +72,8 @@ class GeminiProvider:
         api_key = settings.gemini_api_key.get_secret_value().strip()
         if not api_key:
             raise ProviderError("GEMINI_API_KEY is not configured.")
+        if not _SAFE_GEMINI_MODEL_RE.match(model) or ".." in model:
+            raise ProviderError("Invalid Gemini model identifier.")
 
         sys_prompt, user_prompt = build_prompt_messages(
             question=question,
@@ -90,12 +94,16 @@ class GeminiProvider:
 
         start = time.monotonic()
         owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0))
+        client = self._client or httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            follow_redirects=False,
+        )
         try:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json=payload,
+                follow_redirects=False,
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise RetryableProviderError(

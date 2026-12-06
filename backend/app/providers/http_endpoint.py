@@ -12,7 +12,35 @@ from app.core.ssrf import SSRFValidationError, prepare_pinned_target
 from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
 
 MAX_RESPONSE_BYTES = 1_048_576
+MAX_ERROR_BYTES = 8_192
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+
+
+async def _read_bounded_bytes(resp: httpx.Response, *, max_bytes: int, error_msg: str) -> bytes:
+    """Stream response chunks up to `max_bytes`, failing closed if exceeded."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.aiter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise ProviderError(error_msg)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _read_error_excerpt(resp: httpx.Response) -> str:
+    """Read a bounded error body snippet without buffering unbounded payloads."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.aiter_bytes():
+        remaining = MAX_ERROR_BYTES - total
+        if remaining <= 0:
+            break
+        chunks.append(chunk[:remaining])
+        total += min(len(chunk), remaining)
+        if total >= MAX_ERROR_BYTES:
+            break
+    return redact_secrets(b"".join(chunks).decode("utf-8", errors="replace")[:200])
 
 
 class HttpEndpointProvider:
@@ -67,7 +95,7 @@ class HttpEndpointProvider:
         start = time.monotonic()
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
-            timeout=httpx.Timeout(25.0, connect=5.0),
+            timeout=httpx.Timeout(25.0, connect=5.0, write=10.0, pool=5.0),
             follow_redirects=False,
         )
         try:
@@ -77,6 +105,7 @@ class HttpEndpointProvider:
                 headers=headers,
                 json=payload,
                 extensions=extensions,
+                follow_redirects=False,
             ) as resp:
                 if 300 <= resp.status_code < 400:
                     raise ProviderError(
@@ -84,30 +113,23 @@ class HttpEndpointProvider:
                         status_code=resp.status_code,
                     )
                 if resp.status_code in _RETRYABLE_STATUSES:
-                    body = await resp.aread()
-                    msg = redact_secrets(body.decode("utf-8", errors="replace")[:200])
+                    msg = await _read_error_excerpt(resp)
                     raise RetryableProviderError(
                         f"HTTP endpoint transient {resp.status_code}: {msg}",
                         status_code=resp.status_code,
                     )
                 if resp.status_code >= 400:
-                    body = await resp.aread()
-                    msg = redact_secrets(body.decode("utf-8", errors="replace")[:200])
+                    msg = await _read_error_excerpt(resp)
                     raise ProviderError(
                         f"HTTP endpoint rejected {resp.status_code}: {msg}",
                         status_code=resp.status_code,
                     )
 
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in resp.aiter_bytes():
-                    total += len(chunk)
-                    if total > MAX_RESPONSE_BYTES:
-                        raise ProviderError(
-                            f"HTTP endpoint response exceeded {MAX_RESPONSE_BYTES} bytes cap."
-                        )
-                    chunks.append(chunk)
-                raw_bytes = b"".join(chunks)
+                raw_bytes = await _read_bounded_bytes(
+                    resp,
+                    max_bytes=MAX_RESPONSE_BYTES,
+                    error_msg=f"HTTP endpoint response exceeded {MAX_RESPONSE_BYTES} bytes cap.",
+                )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise RetryableProviderError(
                 f"HTTP endpoint transport error: {redact_secrets(str(exc))}"

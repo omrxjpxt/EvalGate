@@ -1,10 +1,14 @@
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.common import CamelModel
 from app.schemas.suite import TestCaseCategory
+
+_COMMIT_SHA_RE = re.compile(r"^[A-Za-z0-9._\-]{1,40}$")
+_SAFE_MODEL_RE = re.compile(r"^[^\s?#\x00-\x1f\x7f]{1,120}$")
 
 ProviderName = Literal["gemini", "openai-compatible", "mock-deterministic", "http-endpoint"]
 
@@ -130,16 +134,34 @@ class RunDetailResponse(CamelModel):
 class CreateEvalRunRequest(CamelModel):
     branch: str = Field(min_length=1, max_length=160)
     commit_sha: str = Field(min_length=1, max_length=40)
-    pr_number: int | None = None
+    pr_number: int | None = Field(default=None, ge=1)
     label: str | None = Field(default=None, max_length=64)
     title: str | None = Field(default=None, max_length=255)
     author: str = Field(default="evalgate-bot", min_length=1, max_length=120)
-    suite_name: str | None = None
-    suite_version: str | None = None
+    suite_name: str | None = Field(default=None, max_length=120)
+    suite_version: str | None = Field(default=None, max_length=32)
     provider: ProviderName | None = None
     model: str = Field(default="gemini-2.0-flash", min_length=1, max_length=120)
     chunking: str = Field(default="ast-treesitter", min_length=1, max_length=80)
-    target_url: str | None = None
+    target_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("commit_sha")
+    @classmethod
+    def _validate_commit_sha(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _COMMIT_SHA_RE.match(cleaned) or ".." in cleaned:
+            raise ValueError(
+                "commitSha must contain only alphanumeric, '.', '_', or '-' characters."
+            )
+        return cleaned
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _SAFE_MODEL_RE.match(cleaned) or ".." in cleaned:
+            raise ValueError("model contains disallowed path or query characters.")
+        return cleaned
 
 
 class TriggerEvalRunResponse(CamelModel):

@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.models.project import ApiKey, Project
 
 API_KEY_MIN_LENGTH = 24
+API_KEY_MAX_LENGTH = 256
 
 
 def compute_key_hash(key_salt: bytes, raw_key: str) -> str:
@@ -20,7 +21,11 @@ def compute_key_hash(key_salt: bytes, raw_key: str) -> str:
 
 def parse_api_key_prefix(raw_key: str) -> str | None:
     """Extract lookup prefix `eg_live_<id>` if token satisfies eg_live format."""
-    if not raw_key.startswith("eg_live_") or len(raw_key) < API_KEY_MIN_LENGTH:
+    if (
+        not raw_key.startswith("eg_live_")
+        or len(raw_key) < API_KEY_MIN_LENGTH
+        or len(raw_key) > API_KEY_MAX_LENGTH
+    ):
         return None
     parts = raw_key.split("_", 3)
     if len(parts) != 4 or not parts[2] or not parts[3]:
@@ -87,7 +92,8 @@ async def authenticate_api_key(
     if matched is None or (matched.expires_at is not None and matched.expires_at <= now):
         raise AuthFailure(401, "UNAUTHORIZED", "Invalid, expired, or revoked API key.")
 
-    if required_scope is not None and required_scope not in (matched.scopes or []):
+    scopes = matched.scopes if isinstance(matched.scopes, list) else []
+    if required_scope is not None and required_scope not in scopes:
         raise AuthFailure(
             403,
             "INSUFFICIENT_SCOPE",

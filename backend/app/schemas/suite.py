@@ -59,13 +59,13 @@ class CreateTestCaseRequest(CamelModel):
     title: str = Field(min_length=1, max_length=200)
     category: TestCaseCategory
     weight: Literal["Critical", "Standard"] = "Standard"
-    version: str | None = None
-    question: str = Field(min_length=1)
-    context_hint: str = "src/"
-    expected_facts: list[str] = Field(default_factory=list)
+    version: str | None = Field(default=None, max_length=32)
+    question: str = Field(min_length=1, max_length=16000)
+    context_hint: str = Field(default="src/", max_length=255)
+    expected_facts: list[str] = Field(default_factory=list, max_length=50)
     contract_type: ContractType = "Grounded Prose"
     json_schema: str | dict[str, Any] | None = None
-    rubric: str = "5: Accurate and grounded."
+    rubric: str = Field(default="5: Accurate and grounded.", max_length=4000)
 
 
 class CreateTestCaseResponse(CamelModel):

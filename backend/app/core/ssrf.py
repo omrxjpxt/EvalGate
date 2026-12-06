@@ -35,6 +35,8 @@ def is_blocked_ip(ip_str: str) -> bool:
         or addr.is_multicast
         or addr.is_reserved
         or addr.is_unspecified
+        or bool(getattr(addr, "is_site_local", False))
+        or not addr.is_global
     ):
         return True
 
@@ -48,7 +50,11 @@ def validate_target_url_syntax(
     raw_url: str, *, allow_insecure_http: bool = False
 ) -> tuple[str, str, int, str]:
     """Validate URL scheme, host presence, port bounds, and disallow userinfo/fragments."""
-    parsed = urlsplit(raw_url.strip())
+    cleaned = raw_url.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise SSRFValidationError("targetUrl must not contain control characters.")
+
+    parsed = urlsplit(cleaned)
     scheme = parsed.scheme.lower()
     allowed_schemes = {"https", "http"} if allow_insecure_http else {"https"}
     if scheme not in allowed_schemes:

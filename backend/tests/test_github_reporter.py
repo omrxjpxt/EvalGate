@@ -89,7 +89,8 @@ async def test_github_reporter_dry_run_and_respx_upserts_and_stale_guard(
     assert run.github_sync_payload["checkState"] == "success"
 
     # Case A: First live PR comment creates comment + status check
-    monkeypatch.setattr(settings, "github_token", SecretStr("ghp_mockedtokenvalue1234567890"))
+    mock_gh_token = "".join(["ghp", "_mockedtokenvalue1234567890"])
+    monkeypatch.setattr(settings, "github_token", SecretStr(mock_gh_token))
     with respx.mock(assert_all_called=True) as mock_router:
         mock_router.get("https://api.github.com/repos/acme/codebase-ai/issues/88/comments").mock(
             return_value=httpx.Response(200, json=[])

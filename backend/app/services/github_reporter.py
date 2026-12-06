@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -19,6 +20,7 @@ from app.services.runs_presenter import run_id_or_slug
 logger = structlog.get_logger(__name__)
 
 REPORT_MARKER = "<!-- evalgate:report -->"
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._\-]{1,120}$")
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,16 @@ async def sync_run_to_github(
                 target_url=target_url,
             )
 
+        if (
+            not _SAFE_SEGMENT_RE.match(project.org)
+            or not _SAFE_SEGMENT_RE.match(project.name)
+            or not _SAFE_SEGMENT_RE.match(run.commit_sha)
+            or ".." in project.org
+            or ".." in project.name
+            or ".." in run.commit_sha
+        ):
+            raise ValueError("Unsafe repository org, name, or commit SHA for GitHub sync.")
+
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -302,7 +314,10 @@ async def sync_run_to_github(
         }
         api_base = f"https://api.github.com/repos/{project.org}/{project.name}"
         owns_client = http_client is None
-        client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))
+        client = http_client or httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=5.0),
+            follow_redirects=False,
+        )
 
         try:
             existing_comment_id: int | None = (

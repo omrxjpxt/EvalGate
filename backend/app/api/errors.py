@@ -6,7 +6,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.core.redaction import redact_secrets
+from app.core.redaction import redact_secrets, redact_value
 
 
 class APIError(Exception):
@@ -41,13 +41,18 @@ def error_json_response(
             "code": code,
             "message": redact_secrets(message),
             "requestId": req_id,
-            "details": details or [],
+            "details": redact_value(details or []),
         }
     }
     return JSONResponse(
         status_code=status_code,
         content=body,
-        headers={"X-Request-Id": req_id},
+        headers={
+            "X-Request-Id": req_id,
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        },
     )
 
 

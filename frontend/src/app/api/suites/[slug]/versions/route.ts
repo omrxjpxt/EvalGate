@@ -1,5 +1,8 @@
 import type { NextRequest } from "next/server";
-import { proxyBackendJson } from "@/lib/bff/config";
+import {
+  parseValidResourceIdParam,
+  proxyBackendJson,
+} from "@/lib/bff/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,8 +12,11 @@ export async function GET(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await params;
+  const validated = parseValidResourceIdParam(slug, "suite slug");
+  if (!validated.ok) return validated.response;
+
   return proxyBackendJson(
-    `/api/v1/suites/${encodeURIComponent(slug)}/versions`,
+    `/api/v1/suites/${encodeURIComponent(validated.value)}/versions`,
     {
       method: "GET",
       requestId: req.headers.get("x-request-id"),

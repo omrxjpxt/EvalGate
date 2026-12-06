@@ -1,0 +1,23 @@
+# Local environments and secrets
+.env
+.env.*
+.venv/
+venv/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Tests and local OS/editor files
+tests/
+.DS_Store
+*.swp

@@ -61,7 +61,7 @@ Stores salted SHA-256 hashes of project CI and API credentials. Raw keys are dis
 | `key_prefix` | `VARCHAR(20)` | `NOT NULL` | Visible lookup prefix, e.g. `eg_live_9f3a` |
 | `key_salt` | `BYTEA` | `NOT NULL` | 16-byte CSPRNG per-key random salt |
 | `key_hash` | `CHAR(64)` | `NOT NULL UNIQUE` | Hex-encoded `SHA256(key_salt || raw_key_bytes)` |
-| `scopes` | `JSONB` | `NOT NULL DEFAULT '["runs:read","runs:write","suites:read","suites:write","policy:write"]'::jsonb` | Least-privilege capability list |
+| `scopes` | `JSONB` | `NOT NULL DEFAULT '["runs:read","runs:write","suites:read","suites:write","policy:read","policy:write"]'::jsonb` | Least-privilege capability list |
 | `last_used_at` | `TIMESTAMPTZ` | `NULLABLE` | Updated asynchronously on authenticated requests |
 | `expires_at` | `TIMESTAMPTZ` | `NULLABLE` | Optional expiration timestamp |
 | `revoked_at` | `TIMESTAMPTZ` | `NULLABLE` | Non-null immediately invalidates key |
@@ -263,4 +263,4 @@ An idempotent CLI seed script (`python -m app.db.seed`) initializes PostgreSQL s
 1. Project `acme/codebase-ai` (`default_branch = 'main'`).
 2. Suite `codebase-ai-core` with 3 versions: `v2.2` (`19` cases), `v2.3` (`22` cases), `v2.4` (`25` cases, `is_active = true`).
 3. `DEFAULT_GATE_POLICY` row attached to `acme/codebase-ai`.
-4. All 10 `EVAL_RUNS` (`run-pr-42` through `run-pr-37`, populated with `slug` matching frontend IDs) and corresponding `eval_results` rows preserving exact verdicts, metrics, and `TC-003`/`TC-004`/`TC-005`/`TC-006` diff payloads.
+4. All 10 `EVAL_RUNS` (`run-main-37` through `run-pr-42`, populated with `slug` matching frontend IDs) and corresponding `eval_results` rows preserving exact verdicts, metrics, and `TC-003`/`TC-004`/`TC-005`/`TC-006` diff payloads.

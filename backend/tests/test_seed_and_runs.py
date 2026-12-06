@@ -179,6 +179,16 @@ async def test_list_runs_camel_shape_filters_and_pagination(
     assert len(canary["outcomeTrack"]) == 25
     assert sum(1 for tick in canary["outcomeTrack"] if tick["status"] == "PENDING") == 10
 
+    # LIKE wildcard characters (% and _) are escaped and do not match arbitrary runs
+    wildcard_pct = await client.get("/api/v1/runs", headers=headers, params={"q": "%"})
+    assert wildcard_pct.status_code == 200
+    assert wildcard_pct.json()["total"] == 1
+    assert wildcard_pct.json()["items"][0]["id"] == "run-pr-38"
+
+    wildcard_under = await client.get("/api/v1/runs", headers=headers, params={"q": "___"})
+    assert wildcard_under.status_code == 200
+    assert wildcard_under.json()["total"] == 0
+
 
 async def test_run_detail_comparisons_nullable_baseline_and_anti_enumeration(
     client: AsyncClient,

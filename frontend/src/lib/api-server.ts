@@ -1,4 +1,11 @@
-import { getBffConfig } from "@/lib/bff/config";
+import {
+  assertServerOnly,
+  getBffConfig,
+  redactSecrets,
+  resolveSafeUpstreamUrl,
+  sanitizeUpstreamContentType,
+} from "@/lib/bff/config";
+import { isValidResourceId } from "@/lib/path-safety";
 import type {
   GatePolicy,
   ProjectMeta,
@@ -7,6 +14,8 @@ import type {
   SuiteVersionsResponse,
   TestCaseListResponse,
 } from "./types";
+
+const SERVER_FETCH_TIMEOUT_MS = 15_000;
 
 export class BackendFetchError extends Error {
   status: number;
@@ -23,24 +32,36 @@ async function serverFetchJson<T>(
   path: string,
   options?: { allow404?: boolean }
 ): Promise<T | null> {
+  assertServerOnly();
   const config = getBffConfig();
   if (!config.apiKey) {
     throw new BackendFetchError(
       503,
       "DEPENDENCY_UNAVAILABLE",
-      "EVALGATE_API_KEY is not configured in frontend server environment."
+      "Dashboard backend authentication is not configured on the server."
+    );
+  }
+
+  const normalizedPath = path.startsWith("/") ? path.slice(1) : path;
+  const targetUrl = resolveSafeUpstreamUrl(config.apiUrl, normalizedPath);
+  if (!targetUrl) {
+    throw new BackendFetchError(
+      400,
+      "BAD_REQUEST",
+      "Invalid backend resource path."
     );
   }
 
   let res: Response;
   try {
-    res = await fetch(`${config.apiUrl}${path}`, {
+    res = await fetch(targetUrl.toString(), {
       method: "GET",
       headers: {
         Authorization: `Bearer ${config.apiKey}`,
         "X-EvalGate-Project": config.projectSlug,
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS),
     });
   } catch {
     throw new BackendFetchError(
@@ -51,22 +72,42 @@ async function serverFetchJson<T>(
   }
 
   if (options?.allow404 && res.status === 404) {
+    await res.body?.cancel().catch(() => {});
     return null;
   }
+
+  const safeContentType = sanitizeUpstreamContentType(
+    res.headers.get("content-type")
+  );
 
   if (!res.ok) {
     let message = `Backend responded with HTTP ${res.status}`;
     let code = "BACKEND_ERROR";
-    try {
-      const payload = (await res.json()) as {
-        error?: { code?: string; message?: string };
-      };
-      if (payload.error?.message) message = payload.error.message;
-      if (payload.error?.code) code = payload.error.code;
-    } catch {
-      // ignore parse fallback
+    if (safeContentType) {
+      try {
+        const payload = (await res.json()) as {
+          error?: { code?: string; message?: string };
+        };
+        if (payload.error?.message) {
+          message = redactSecrets(payload.error.message, config);
+        }
+        if (payload.error?.code) code = payload.error.code;
+      } catch {
+        // ignore parse fallback
+      }
+    } else {
+      await res.body?.cancel().catch(() => {});
     }
     throw new BackendFetchError(res.status, code, message);
+  }
+
+  if (!safeContentType) {
+    await res.body?.cancel().catch(() => {});
+    throw new BackendFetchError(
+      502,
+      "UPSTREAM_ERROR",
+      "Backend API returned an unsupported content type."
+    );
   }
 
   return (await res.json()) as T;
@@ -101,6 +142,9 @@ export async function fetchRunDetail(
   runId: string,
   params?: { diffStatus?: string; schemaOnly?: boolean }
 ): Promise<RunDetailResponse | null> {
+  if (!isValidResourceId(runId)) {
+    return null;
+  }
   const qs = new URLSearchParams();
   if (params?.diffStatus) qs.set("diffStatus", params.diffStatus);
   if (params?.schemaOnly) qs.set("schemaOnly", "true");
@@ -115,6 +159,9 @@ export async function fetchSuiteVersions(
   suiteSlug?: string
 ): Promise<SuiteVersionsResponse> {
   const slug = suiteSlug || getBffConfig().suiteSlug;
+  if (!isValidResourceId(slug)) {
+    throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
+  }
   return (await serverFetchJson<SuiteVersionsResponse>(
     `/api/v1/suites/${encodeURIComponent(slug)}/versions`
   )) as SuiteVersionsResponse;
@@ -125,6 +172,9 @@ export async function fetchSuiteCases(
   version?: string
 ): Promise<TestCaseListResponse> {
   const slug = suiteSlug || getBffConfig().suiteSlug;
+  if (!isValidResourceId(slug)) {
+    throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
+  }
   const qs = new URLSearchParams();
   if (version) qs.set("version", version);
   const query = qs.toString();

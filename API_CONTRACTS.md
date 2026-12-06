@@ -10,7 +10,7 @@
 
 ### 1.1 Headers & Authentication
 - **API / CI Auth:** `Authorization: Bearer <EVALGATE_API_KEY>` (also accepts `X-API-Key: <EVALGATE_API_KEY>`). Required on all `/api/v1/*` endpoints outside `/healthz` and `/readyz`.
-- **Dashboard Access Pattern & BFF Guardrails:** Next.js 15 Server Components and Route Handlers inject `EVALGATE_API_KEY` strictly server-side so credentials never reach browser JS bundles. Mutating BFF handlers (`POST /api/runs`, `POST /api/suites/*`, `PUT /api/policy`) validate `Origin`/`Referer` against `FRONTEND_BASE_URL`, enforce Redis per-IP rate limiting, and require either an HTTP-only signed operator session cookie (`EVALGATE_DASHBOARD_SECRET`) or local dev opt-in (`EVALGATE_ALLOW_DEMO_MUTATIONS=true`, forbidden in production).
+- **Dashboard Access Pattern & BFF Guardrails:** Next.js 15 Server Components and Route Handlers inject `EVALGATE_API_KEY` strictly server-side so credentials never reach browser JS bundles. Mutating BFF handlers (`POST /api/runs`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) validate `Sec-Fetch-Site` and `Origin`/`Referer` against `FRONTEND_BASE_URL`, enforce streaming payload caps (`413 PAYLOAD_TOO_LARGE`) and atomic Redis ZSET per-IP rate limiting, and require either an HTTP-only signed operator session cookie (`EVALGATE_DASHBOARD_SECRET`) or non-production opt-in (`EVALGATE_ALLOW_DEMO_MUTATIONS=true`; defaults `false` in `.env.example` / `frontend/.env.example` and ignored when `NODE_ENV=production`).
 - **SSE Route Passthrough (`GET /api/runs/[id]/stream`):** Next.js BFF Route Handler sets `export const runtime = "nodejs"; export const dynamic = "force-dynamic";`, pipes `upstream.body` unbuffered with `X-Accel-Buffering: no`, and forwards `request.signal` via `AbortController` to close FastAPI/Redis listeners when clients disconnect.
 - **Correlation Header:** Clients may supply `X-Request-Id`; API always echoes `X-Request-Id` on every response (including errors).
 - **Default Project Resolution:** Project-scoped endpoints accept `{project_slug}` URL-encoded (e.g., `acme%2Fcodebase-ai`) or expose project-scoped convenience defaults via `X-EvalGate-Project: acme/codebase-ai`.
@@ -49,6 +49,7 @@ All `4xx`/`5xx` errors return:
 | `403` | `INSUFFICIENT_SCOPE` | Valid API key lacks required scope (`runs:write`, `policy:write`, etc.) |
 | `404` | `RUN_NOT_FOUND` / `PROJECT_NOT_FOUND` / `CASE_NOT_FOUND` | Missing resource **or** cross-project resource access (anti-enumeration rule) |
 | `409` | `RUN_ALREADY_ACTIVE` | Duplicate `RUNNING` job for `(commitSha, datasetVersion, model, chunking)` |
+| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds streaming cap (e.g. `> 1 MiB` JSONL import, `> 64 KiB` run/policy, `> 128 KiB` case) |
 | `422` | `VALIDATION_ERROR` | Pydantic / JSON Schema / SSRF URL guardrail rejection (`details[]` populated) |
 | `429` | `RATE_LIMITED` | Too many concurrent run triggers per project |
 | `503` | `DEPENDENCY_UNAVAILABLE` | PostgreSQL unreachable or Redis ping `> 200ms` on `/readyz` |
@@ -70,11 +71,11 @@ Liveness probe (`200 OK`, unauthenticated).
 { "status": "ok", "version": "0.1.0" }
 ```
 
-#### `GET /readyz`
+#### `GET /readyz` (and `GET /health`)
 Readiness probe checking PostgreSQL `SELECT 1` and Redis `PING` (`< 200ms`). Returns `200 OK` or `503 Service Unavailable`.
 ```json
 {
-  "status": "ready",
+  "status": "ok",
   "checks": { "postgres": "ok", "redis": "ok" }
 }
 ```
@@ -178,7 +179,7 @@ Powers `/` (`RunsExplorer` + sticky right inspector) and `⌘K` palette run look
 - `verdict` values: `"PASS" | "FAIL" | "RUNNING" | "CANCELLED"`.
 
 #### `POST /api/v1/runs`
-Triggers an asynchronous evaluation run from CI (`evalgate/action@v1`) or the `Run eval` modal (`AppShell.tsx`). Enqueues `run_evaluation` on Redis ARQ.
+Triggers an asynchronous evaluation run from CI (`.github/workflows/evalgate-pr-gate.yml` / `.github/scripts/evalgate_gate.py`) or the `Run eval` modal (`AppShell.tsx`). Enqueues `run_evaluation` on Redis ARQ.
 - **Force-Push Superseding:** If `prNumber != null`, transactionally cancels any older `RUNNING` runs on `(project_id, prNumber)` with a different `commitSha` (`verdict = "CANCELLED"`, `supersededByRunId = newRun.id`) before inserting the new run. Exact active duplicates `(commitSha, suiteVersion, model, chunking)` return `409 RUN_ALREADY_ACTIVE`.
 
 **Request Body:**
@@ -286,7 +287,7 @@ Server-Sent Events (`text/event-stream`) emitting live updates while `verdict ==
 - Headers: `Content-Type: text/event-stream; charset=utf-8`, `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`.
 - Emits `: keepalive\n\n` every `15s` and JSON event payloads:
   - `event: progress` -> `{ "evaluatedCases": 15, "passedCases": 14, "totalCases": 25, "completedAt": "Running · 15/25", "latestTick": CaseOutcomeTick }`
-  - `event: completed` -> `{ "verdict": "PASS" | "FAIL", "completedAt": "just now" }`
+  - `event: completed` -> `{ "id": "run-pr-42", "verdict": "PASS" | "FAIL", "passRate": 96.0, "completedAt": "just now" }`
   - `event: cancelled` -> `{ "verdict": "CANCELLED", "supersededByRunId": "..." }`
 
 #### `POST /api/v1/runs/{run_id}/github-sync`
@@ -362,14 +363,14 @@ Possible `status` values: `"synced" | "dry_run" | "skipped_stale" | "failed"`.
 Creates a single golden test case matching `SuitesManager.tsx` drawer form. Automatically assigns next sequential `TC-XXX` ID if omitted, validates `jsonSchema` against JSON Schema Draft 2020-12 meta-schema when `contractType === "JSON Schema"`, and increments `dataset_versions.case_count`.
 - **Response:** `201 Created` returning `{ "item": GoldenTestCase }`.
 
-#### `POST /api/v1/suites/{suite_slug}/cases/import`
-Bulk JSONL import endpoint matching `SuitesManager.tsx` JSONL drawer mode. Accepts raw JSONL lines (`text/plain` or JSON `{ "jsonl": "...", "version": "v2.4" }`), validates all lines atomically before insertion unless `partial: true`, and returns `201 Created` `{ "importedCount": 2, "items": GoldenTestCase[] }` or `422` per-line errors (`Line 2: invalid jsonSchema JSON syntax`).
+#### `POST /api/v1/suites/{suite_slug}/import` (alias: `/cases/import`)
+Bulk JSONL import endpoint matching `SuitesManager.tsx` JSONL drawer mode. Accepts raw JSONL lines (`text/plain` or JSON `{ "jsonl": "...", "version": "v2.4" }`), validates all lines atomically before insertion, and returns `201 Created` `{ "importedCount": 2, "items": GoldenTestCase[] }` or `422` per-line errors (`Line 2: invalid jsonSchema JSON syntax`).
 
 ---
 
 ### 2.5 Gate Policies (`/policies`)
 
-#### `GET /api/v1/projects/{project_slug}/policy`
+#### `GET /api/v1/policies` (and `GET /api/v1/projects/{project_slug}/policy`)
 Maps 1:1 to `GatePolicy`.
 
 **Response (`200 OK`):**
@@ -389,29 +390,28 @@ Maps 1:1 to `GatePolicy`.
 }
 ```
 
-#### `PUT /api/v1/projects/{project_slug}/policy`
+#### `PUT /api/v1/policies` (and `PUT /api/v1/projects/{project_slug}/policy`)
 Validates ranges (`minPassRatePct` 0..100, `maxPassDropPct` 0..50, `minAvgJudgeScore` 1.0..5.0, `p95LatencyCeilingMs` 100..30000, `maxCostIncreasePct` 0..500) and updates `gate_policies`.
 - **Response (`200 OK`):** Returns updated `GatePolicy`.
 
-#### `POST /api/v1/projects/{project_slug}/policy/preview`
-Evaluates arbitrary draft `GatePolicy` thresholds against `sampleRunId` (default latest PR run; handles `baselineRun: null` gracefully when bootstrapping) without saving, returning exact check rows, `allPassed`, and rendered PR comment Markdown (`<!-- evalgate:report -->`) linked to configurable `FRONTEND_BASE_URL` (replacing placeholder `https://evalgate.local`).
+*Note on Live Policy Preview:* `PolicyConfigurator.tsx` evaluates draft `GatePolicy` changes client-side in real time against the loaded `sampleRun` and `baselineRun` (including `baselineRun: null` bootstrap handling), while server-side PR Markdown (`<!-- evalgate:report -->`) is rendered by `build_pr_markdown` in `backend/app/services/github_reporter.py` using `FRONTEND_BASE_URL`.
 
 ---
 
-## 3. Frontend Swap Map & Phase 2 Alignment
+## 3. Frontend BFF & Backend API Mapping
 
-| Frontend Source (`mock-data.ts`) | Target Endpoint |
-| :--- | :--- |
-| `REPO_META` | `GET /api/v1/projects/acme%2Fcodebase-ai` |
-| `EVAL_RUNS`, `TREND_RUNS` | `GET /api/v1/runs` (includes `outcomeTrack` + `topRegressions`) |
-| `EvalContext.launchEvalRun()` | `POST /api/v1/runs` + `/api/runs/{id}/stream` SSE |
-| `getRunById()`, `getComparisonsForRun()`, `getCaseOutcomeTrack()` | `GET /api/v1/runs/{id}` |
-| `GOLDEN_TEST_CASES` & version counts | `GET /api/v1/suites/codebase-ai-core/cases` + `/versions` |
-| `SuitesManager` Add Case / Import JSONL | `POST /api/v1/suites/codebase-ai-core/cases` & `/cases/import` |
-| `DEFAULT_GATE_POLICY` & `PolicyConfigurator` Save / Preview | `GET/PUT /api/v1/projects/acme%2Fcodebase-ai/policy` & `/policy/preview` |
+| Frontend Surface / Helper (`api-server.ts` / `api-client.ts`) | Next.js BFF Route | Target Backend Endpoint |
+| :--- | :--- | :--- |
+| `AppShell` header & `fetchProjectMeta()` | SSR server fetch | `GET /api/v1/projects/acme%2Fcodebase-ai` |
+| `RunsExplorer` (`fetchRunsList` / `fetchRunsBff`) | `GET /api/runs` | `GET /api/v1/runs` (includes `outcomeTrack` + `topRegressions`) |
+| `AppShell` Run eval modal (`createEvalRunBff`) & SSE | `POST /api/runs` & `GET /api/runs/[id]/stream` | `POST /api/v1/runs` & `GET /api/v1/runs/{id}/stream` |
+| `RunDiffInspector` (`fetchRunDetail` / `fetchRunDetailBff`) | `GET /api/runs/[id]` | `GET /api/v1/runs/{id}` |
+| `SuitesManager` (`fetchSuiteVersions` / `fetchSuiteCasesBff`) | `GET /api/suites/[slug]/versions` & `/cases` | `GET /api/v1/suites/codebase-ai-core/versions` & `/cases` |
+| `SuitesManager` Add Case / Import JSONL | `POST /api/suites/[slug]/cases` & `/import` | `POST /api/v1/suites/codebase-ai-core/cases` & `/import` |
+| `PolicyConfigurator` Load / Save (`saveGatePolicyBff`) | `GET` / `PUT /api/policies` | `GET` / `PUT /api/v1/policies` |
 
-### 3.1 Minimal Frontend Type & Component Updates Needed in Phase 2 (Agreed in Review)
-1. **`types.ts` & `StatusPill.tsx`:** Extend `RunVerdict` with `"CANCELLED"` (`"PASS" | "FAIL" | "RUNNING" | "CANCELLED"`) with neutral muted styling so superseded force-push runs stay distinct from `"Failed"` regressions.
-2. **`types.ts`, `RunDiffInspector.tsx`, & `PolicyConfigurator.tsx`:** Make `CaseComparison.baseline: SideResult | null` and `baselineRun: EvalRun | null` nullable to render a calm bootstrap empty state (`"No prior passing main run yet"`) on a project's first run instead of crashing or synthesizing fake baseline copies.
-3. **`RunsExplorer.tsx`:** Consume API-embedded `outcomeTrack` and `topRegressions` on each run item directly.
-4. **`SuitesManager.tsx` & `PolicyConfigurator.tsx`:** Hydrate version counts from `/suites/{slug}/versions` and parameterize PR report deep-link base URL from `FRONTEND_BASE_URL`.
+### 3.1 Implemented Contract Invariants
+1. **`types.ts` & `StatusPill.tsx`:** `RunVerdict` includes `"CANCELLED"` (`"PASS" | "FAIL" | "RUNNING" | "CANCELLED"`) with neutral muted styling so superseded force-push runs stay distinct from `"Failed"` regressions.
+2. **`types.ts`, `RunDiffInspector.tsx`, & `PolicyConfigurator.tsx`:** `CaseComparison.baseline: SideResult | null` and `baselineRun: EvalRun | null` are nullable to render a calm bootstrap empty state (`"No prior passing main run yet"`) on a project's first run.
+3. **`RunsExplorer.tsx`:** Consumes API-embedded `outcomeTrack` and `topRegressions` on each run item directly.
+4. **`SuitesManager.tsx` & `PolicyConfigurator.tsx`:** Hydrates version counts from `/suites/{slug}/versions` and parameterizes PR report deep-link base URL from `FRONTEND_BASE_URL`.

@@ -33,6 +33,9 @@ from app.schemas.suite import (
 router = APIRouter(prefix="/suites", tags=["suites"])
 
 _CASE_NUM_RE = re.compile(r"^TC-(\d+)$")
+MAX_JSONL_IMPORT_BYTES = 1_048_576
+MAX_JSONL_IMPORT_LINES = 500
+MAX_JSON_SCHEMA_BYTES = 65_536
 
 
 async def _get_project_suite(db: AsyncSession, project: Project, slug: str) -> Suite:
@@ -168,6 +171,9 @@ def _validate_schema_input(
             raise ValueError("jsonSchema is required when contractType is 'JSON Schema'")
 
     try:
+        serialized_len = len(json.dumps(schema_obj))
+        if serialized_len > MAX_JSON_SCHEMA_BYTES:
+            raise ValueError(f"jsonSchema exceeds {MAX_JSON_SCHEMA_BYTES} byte limit")
         jsonschema.Draft202012Validator.check_schema(schema_obj)
     except jsonschema.SchemaError as exc:
         raise ValueError(f"Invalid JSON Schema Draft 2020-12: {exc.message}") from exc
@@ -239,9 +245,9 @@ async def list_suite_versions(
 @router.get("/{slug}/cases", response_model=TestCaseListResponse)
 async def list_suite_cases(
     slug: str,
-    version: str | None = Query(default=None),
-    category: str | None = Query(default=None),
-    q: str | None = Query(default=None),
+    version: str | None = Query(default=None, max_length=32),
+    category: str | None = Query(default=None, max_length=32),
+    q: str | None = Query(default=None, max_length=120),
     project: Project = Depends(require_project("suites:read")),
     db: AsyncSession = Depends(get_db),
 ) -> TestCaseListResponse:
@@ -330,6 +336,33 @@ async def create_suite_case(
     return CreateTestCaseResponse(item=_to_case_dto(new_case, dv.version, "PASS"))
 
 
+async def _read_bounded_request_text(request: Request, max_bytes: int) -> str:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > max_bytes:
+                raise APIError(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    f"JSONL import payload exceeds {max_bytes} byte limit.",
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise APIError(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                f"JSONL import payload exceeds {max_bytes} byte limit.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
 async def _handle_import_jsonl(
     slug: str,
     request: Request,
@@ -338,7 +371,7 @@ async def _handle_import_jsonl(
     version: str | None = None,
 ) -> ImportJsonlResponse:
     content_type = request.headers.get("content-type", "").lower()
-    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    raw_body = await _read_bounded_request_text(request, MAX_JSONL_IMPORT_BYTES)
 
     jsonl_text = raw_body
     requested_version = version
@@ -363,6 +396,12 @@ async def _handle_import_jsonl(
     ]
     if not lines:
         raise APIError(400, "BAD_REQUEST", "JSONL payload contains no test cases.")
+    if len(lines) > MAX_JSONL_IMPORT_LINES:
+        raise APIError(
+            422,
+            "VALIDATION_ERROR",
+            f"JSONL import cannot exceed {MAX_JSONL_IMPORT_LINES} cases per request.",
+        )
 
     existing = list(
         (await db.execute(select(TestCase).where(TestCase.dataset_version_id == dv.id)))

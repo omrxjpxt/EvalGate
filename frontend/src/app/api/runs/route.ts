@@ -1,9 +1,11 @@
 import type { NextRequest } from "next/server";
-import { guardMutation } from "@/lib/bff/guards";
 import { proxyBackendJson } from "@/lib/bff/config";
+import { guardMutation, readBoundedRequestBody } from "@/lib/bff/guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const MAX_RUN_BODY_BYTES = 64 * 1024;
 
 export async function GET(req: NextRequest) {
   const qs = req.nextUrl.searchParams.toString();
@@ -22,10 +24,12 @@ export async function POST(req: NextRequest) {
   });
   if (blocked) return blocked;
 
-  const body = await req.text();
+  const bodyResult = await readBoundedRequestBody(req, MAX_RUN_BODY_BYTES);
+  if (!bodyResult.ok) return bodyResult.response;
+
   return proxyBackendJson("/api/v1/runs", {
     method: "POST",
-    body,
+    body: bodyResult.body,
     contentType: req.headers.get("content-type") ?? "application/json",
     requestId: req.headers.get("x-request-id"),
   });

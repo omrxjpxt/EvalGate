@@ -15,6 +15,7 @@ import {
   createEvalRunBff,
   fetchRunsBff,
 } from "@/lib/api-client";
+import { isValidResourceId } from "@/lib/path-safety";
 import type {
   CaseOutcomeTick,
   EvalRun,
@@ -141,6 +142,7 @@ export function EvalProvider({
   const subscribeToRunStream = useCallback(
     (runId: string) => {
       if (typeof EventSource === "undefined") return;
+      if (!isValidResourceId(runId)) return;
       if (streamsRef.current.has(runId)) return;
 
       const es = new EventSource(

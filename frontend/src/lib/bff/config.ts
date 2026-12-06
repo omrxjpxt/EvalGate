@@ -1,4 +1,9 @@
 import { NextResponse } from "next/server";
+import {
+  isValidProjectSlug,
+  isValidResourceId,
+  sanitizeHttpOriginUrl,
+} from "@/lib/path-safety";
 
 export interface BffConfig {
   apiUrl: string;
@@ -11,24 +16,160 @@ export interface BffConfig {
   redisUrl: string;
 }
 
+const UPSTREAM_TIMEOUT_MS = 15_000;
+
+const ALLOWED_UPSTREAM_CONTENT_TYPES = new Set([
+  "application/json",
+  "application/problem+json",
+  "text/plain",
+]);
+
+export function assertServerOnly(): void {
+  if (typeof window !== "undefined") {
+    throw new Error("BFF configuration must only be accessed on the server.");
+  }
+}
+
 export function getBffConfig(): BffConfig {
+  assertServerOnly();
+  const rawProjectSlug = (process.env.EVALGATE_PROJECT_SLUG || "").trim();
+  const rawSuiteSlug = (process.env.EVALGATE_SUITE_SLUG || "").trim();
+
   return {
-    apiUrl: (process.env.EVALGATE_API_URL || "http://127.0.0.1:8000").replace(
-      /\/+$/,
-      ""
+    apiUrl: sanitizeHttpOriginUrl(
+      process.env.EVALGATE_API_URL,
+      "http://127.0.0.1:8000"
     ),
     apiKey: process.env.EVALGATE_API_KEY || "",
-    projectSlug: process.env.EVALGATE_PROJECT_SLUG || "acme/codebase-ai",
-    suiteSlug: process.env.EVALGATE_SUITE_SLUG || "codebase-ai-core",
+    projectSlug: isValidProjectSlug(rawProjectSlug)
+      ? rawProjectSlug
+      : "acme/codebase-ai",
+    suiteSlug: isValidResourceId(rawSuiteSlug)
+      ? rawSuiteSlug
+      : "codebase-ai-core",
     dashboardSecret: process.env.EVALGATE_DASHBOARD_SECRET || "",
     allowDemoMutations:
-      (process.env.EVALGATE_ALLOW_DEMO_MUTATIONS || "").toLowerCase() ===
-      "true",
-    frontendBaseUrl: (
-      process.env.FRONTEND_BASE_URL || "http://localhost:3000"
-    ).replace(/\/+$/, ""),
+      process.env.NODE_ENV !== "production" &&
+      (process.env.EVALGATE_ALLOW_DEMO_MUTATIONS || "").trim().toLowerCase() ===
+        "true",
+    frontendBaseUrl: sanitizeHttpOriginUrl(
+      process.env.FRONTEND_BASE_URL,
+      "http://localhost:3000"
+    ),
     redisUrl: process.env.REDIS_URL || "redis://localhost:6379/0",
   };
+}
+
+export function redactSecrets(input: string, config?: BffConfig): string {
+  if (!input) return input;
+  let out = input;
+
+  if (config) {
+    if (config.apiKey.length >= 8) {
+      out = out.split(config.apiKey).join("[REDACTED]");
+    }
+    if (config.dashboardSecret.length >= 8) {
+      out = out.split(config.dashboardSecret).join("[REDACTED]");
+    }
+    try {
+      const parsedRedis = new URL(config.redisUrl);
+      if (parsedRedis.password) {
+        out = out.split(parsedRedis.password).join("[REDACTED]");
+        const decoded = decodeURIComponent(parsedRedis.password);
+        if (decoded && decoded !== parsedRedis.password) {
+          out = out.split(decoded).join("[REDACTED]");
+        }
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  return out
+    .replace(/Authorization:\s*Bearer\s+[A-Za-z0-9._-]+/gi, "Authorization: Bearer [REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/g, "Bearer [REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]")
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}/g, "[REDACTED]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED]")
+    .replace(/\beg_live_[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/((?:postgres(?:ql)?|rediss?)?:\/\/)[^:\s]+:[^@\s]+@/gi, "$1[REDACTED]@");
+}
+
+export function sanitizeUpstreamContentType(
+  contentType: string | null
+): string | null {
+  if (!contentType) {
+    return "application/json; charset=utf-8";
+  }
+  const mediaType = contentType.split(";")[0]?.trim().toLowerCase() || "";
+  if (!ALLOWED_UPSTREAM_CONTENT_TYPES.has(mediaType)) {
+    return null;
+  }
+  return contentType;
+}
+
+export function resolveSafeUpstreamUrl(
+  apiUrl: string,
+  path: string
+): URL | null {
+  try {
+    const pathOnly = path.split("?")[0]?.split("#")[0] ?? "";
+    if (pathOnly.includes("\\") || pathOnly.includes("..")) {
+      return null;
+    }
+    for (const seg of pathOnly.split("/")) {
+      if (!seg) continue;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        return null;
+      }
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("..") ||
+        decoded.includes("\\")
+      ) {
+        return null;
+      }
+    }
+
+    const base = new URL(apiUrl);
+    const basePath = base.pathname.replace(/\/+$/, "");
+    const resolved = new URL(path, `${base.origin}${basePath}/`);
+    if (resolved.origin !== base.origin) {
+      return null;
+    }
+    const expectedPrefix = `${basePath}/api/v1/`;
+    if (!resolved.pathname.startsWith(expectedPrefix)) {
+      return null;
+    }
+    if (resolved.pathname.includes("..")) {
+      return null;
+    }
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+export function parseValidResourceIdParam(
+  raw: string,
+  label: string
+): { ok: true; value: string } | { ok: false; response: NextResponse } {
+  if (!isValidResourceId(raw)) {
+    return {
+      ok: false,
+      response: buildBffErrorResponse(
+        400,
+        "BAD_REQUEST",
+        `Invalid ${label} parameter.`
+      ),
+    };
+  }
+  return { ok: true, value: raw };
 }
 
 export function buildBffErrorResponse(
@@ -38,12 +179,14 @@ export function buildBffErrorResponse(
   details: unknown[] = [],
   extraHeaders?: Record<string, string>
 ): NextResponse {
+  assertServerOnly();
   const requestId = `req_bff_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  const safeMessage = redactSecrets(message);
   return NextResponse.json(
     {
       error: {
         code,
-        message,
+        message: safeMessage,
         requestId,
         details,
       },
@@ -53,6 +196,7 @@ export function buildBffErrorResponse(
       headers: {
         "X-Request-Id": requestId,
         "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
         ...extraHeaders,
       },
     }
@@ -73,7 +217,17 @@ export async function proxyBackendJson(
     return buildBffErrorResponse(
       503,
       "DEPENDENCY_UNAVAILABLE",
-      "EVALGATE_API_KEY is not configured on the dashboard server."
+      "Dashboard backend authentication is not configured on the server."
+    );
+  }
+
+  const normalizedPath = path.startsWith("/") ? path.slice(1) : path;
+  const targetUrl = resolveSafeUpstreamUrl(config.apiUrl, normalizedPath);
+  if (!targetUrl) {
+    return buildBffErrorResponse(
+      400,
+      "BAD_REQUEST",
+      "Invalid upstream resource path."
     );
   }
 
@@ -90,16 +244,30 @@ export async function proxyBackendJson(
   }
 
   try {
-    const upstream = await fetch(`${config.apiUrl}${path}`, {
+    const upstream = await fetch(targetUrl.toString(), {
       method: init.method ?? "GET",
       headers,
       body: init.body,
       cache: "no-store",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
+
+    const safeContentType = sanitizeUpstreamContentType(
+      upstream.headers.get("content-type")
+    );
+    if (!safeContentType) {
+      await upstream.body?.cancel().catch(() => {});
+      return buildBffErrorResponse(
+        upstream.status >= 400 ? upstream.status : 502,
+        "UPSTREAM_ERROR",
+        "Upstream service returned an unsupported response format."
+      );
+    }
 
     const text = await upstream.text();
     const resHeaders = new Headers();
     resHeaders.set("X-Content-Type-Options", "nosniff");
+    resHeaders.set("Cache-Control", "no-store");
     const reqId = upstream.headers.get("X-Request-Id");
     if (reqId) {
       resHeaders.set("X-Request-Id", reqId);
@@ -109,10 +277,8 @@ export async function proxyBackendJson(
       return new NextResponse(null, { status: upstream.status, headers: resHeaders });
     }
 
-    const upstreamContentType =
-      upstream.headers.get("content-type") || "application/json; charset=utf-8";
-    resHeaders.set("Content-Type", upstreamContentType);
-    return new NextResponse(text, {
+    resHeaders.set("Content-Type", safeContentType);
+    return new NextResponse(redactSecrets(text, config), {
       status: upstream.status,
       headers: resHeaders,
     });

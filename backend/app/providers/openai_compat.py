@@ -64,7 +64,10 @@ class OpenAICompatibleProvider:
 
         start = time.monotonic()
         owns_client = self._client is None
-        client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0))
+        client = self._client or httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            follow_redirects=False,
+        )
         try:
             resp = await client.post(
                 url,
@@ -73,6 +76,7 @@ class OpenAICompatibleProvider:
                     "Content-Type": "application/json",
                 },
                 json=payload,
+                follow_redirects=False,
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise RetryableProviderError(
@@ -96,7 +100,8 @@ class OpenAICompatibleProvider:
 
         data = resp.json()
         choices = data.get("choices") or []
-        output = str(choices[0].get("message", {}).get("content", "")) if choices else ""
+        raw_content = choices[0].get("message", {}).get("content") if choices else ""
+        output = str(raw_content or "")
         usage = data.get("usage") or {}
         prompt_tokens = int(usage.get("prompt_tokens", 0))
         completion_tokens = int(usage.get("completion_tokens", 0))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 
@@ -18,9 +19,10 @@ from app.api.errors import (
 from app.api.v1.health import router as health_router
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
-from app.core.redaction import redact_value
+from app.core.redaction import redact_secrets, redact_value
 
 logger = structlog.get_logger(__name__)
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 
 
 def _scrub_log_event(
@@ -37,6 +39,7 @@ def configure_logging(log_level: str) -> None:
         processors=[
             structlog.processors.TimeStamper(fmt="iso"),
             structlog.stdlib.add_log_level,
+            structlog.processors.format_exc_info,
             _scrub_log_event,
             structlog.processors.JSONRenderer(),
         ],
@@ -70,12 +73,17 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        req_id = request.headers.get("X-Request-Id") or f"req_{uuid.uuid4().hex[:14]}"
+        raw_req_id = request.headers.get("X-Request-Id", "").strip()
+        req_id = raw_req_id if _REQUEST_ID_RE.match(raw_req_id) else f"req_{uuid.uuid4().hex[:14]}"
         request.state.request_id = req_id
         try:
             response = await call_next(request)
         except Exception as exc:
-            logger.exception("unhandled_request_error", request_id=req_id, error=str(exc))
+            logger.exception(
+                "unhandled_request_error",
+                request_id=req_id,
+                error=redact_secrets(str(exc)),
+            )
             return error_json_response(
                 request,
                 status_code=500,
@@ -84,6 +92,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             )
         response.headers.setdefault("X-Request-Id", req_id)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         return response
 
     app.add_exception_handler(APIError, api_error_handler)  # type: ignore[arg-type]

@@ -7,6 +7,8 @@ export interface DiffLine {
   candidateLineNo: number | null;
 }
 
+const MAX_LCS_CELLS = 250_000;
+
 /**
  * Deterministic LCS line-level diff between baseline and candidate outputs.
  * Keeps side-by-side inspection clean and legible for JSON and text answers.
@@ -19,6 +21,44 @@ export function computeLineDiff(
   const b = candidateText.split("\n");
   const m = a.length;
   const n = b.length;
+
+  // Guard against quadratic memory/CPU exhaustion on unusually large outputs
+  if (m * n > MAX_LCS_CELLS) {
+    const lines: DiffLine[] = [];
+    const maxLen = Math.max(m, n);
+    let baseNo = 1;
+    let candNo = 1;
+    for (let k = 0; k < maxLen; k++) {
+      const hasA = k < m;
+      const hasB = k < n;
+      if (hasA && hasB && a[k] === b[k]) {
+        lines.push({
+          kind: "same",
+          text: a[k],
+          baselineLineNo: baseNo++,
+          candidateLineNo: candNo++,
+        });
+      } else {
+        if (hasA) {
+          lines.push({
+            kind: "removed",
+            text: a[k],
+            baselineLineNo: baseNo++,
+            candidateLineNo: null,
+          });
+        }
+        if (hasB) {
+          lines.push({
+            kind: "added",
+            text: b[k],
+            baselineLineNo: null,
+            candidateLineNo: candNo++,
+          });
+        }
+      }
+    }
+    return lines;
+  }
 
   // Build DP table
   const dp: number[][] = Array.from({ length: m + 1 }, () =>

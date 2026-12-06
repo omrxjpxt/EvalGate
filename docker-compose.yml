@@ -2,12 +2,15 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: evalgate-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-evalgate}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-evalgate}
       POSTGRES_DB: ${POSTGRES_DB:-evalgate}
     ports:
-      - "${POSTGRES_HOST_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - evalgate_pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -20,9 +23,12 @@ services:
   redis:
     image: redis:7-alpine
     container_name: evalgate-redis
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - evalgate_redis_data:/data
     healthcheck:
@@ -31,6 +37,73 @@ services:
       timeout: 3s
       retries: 10
       start_period: 3s
+
+  backend-api:
+    profiles: ["app"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: evalgate-backend-api
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-evalgate}:${POSTGRES_PASSWORD:-evalgate}@postgres:5432/${POSTGRES_DB:-evalgate}
+      REDIS_URL: redis://redis:6379/0
+      CORS_ALLOW_ORIGINS: '${CORS_ALLOW_ORIGINS:-["http://localhost:3000"]}'
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      EVALGATE_API_KEY: ${EVALGATE_API_KEY:-}
+      EVALGATE_DASHBOARD_SECRET: ${EVALGATE_DASHBOARD_SECRET:-}
+      EVALGATE_ALLOW_DEMO_MUTATIONS: ${EVALGATE_ALLOW_DEMO_MUTATIONS:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      ALLOW_INSECURE_TARGET_HTTP: ${ALLOW_INSECURE_TARGET_HTTP:-false}
+      CASE_CONCURRENCY: ${CASE_CONCURRENCY:-5}
+      DEFAULT_PROJECT_SLUG: ${DEFAULT_PROJECT_SLUG:-acme/codebase-ai}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend-worker:
+    profiles: ["app"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: evalgate-backend-worker
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    command: ["arq", "app.worker.settings.WorkerSettings"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-evalgate}:${POSTGRES_PASSWORD:-evalgate}@postgres:5432/${POSTGRES_DB:-evalgate}
+      REDIS_URL: redis://redis:6379/0
+      CORS_ALLOW_ORIGINS: '${CORS_ALLOW_ORIGINS:-["http://localhost:3000"]}'
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      EVALGATE_API_KEY: ${EVALGATE_API_KEY:-}
+      EVALGATE_DASHBOARD_SECRET: ${EVALGATE_DASHBOARD_SECRET:-}
+      EVALGATE_ALLOW_DEMO_MUTATIONS: ${EVALGATE_ALLOW_DEMO_MUTATIONS:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      ALLOW_INSECURE_TARGET_HTTP: ${ALLOW_INSECURE_TARGET_HTTP:-false}
+      CASE_CONCURRENCY: ${CASE_CONCURRENCY:-5}
+      DEFAULT_PROJECT_SLUG: ${DEFAULT_PROJECT_SLUG:-acme/codebase-ai}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   evalgate_pg_data:

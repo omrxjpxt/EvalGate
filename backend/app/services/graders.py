@@ -11,10 +11,21 @@ import jsonschema
 from app.core.config import get_settings
 from app.core.redaction import redact_secrets
 
-_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$")
-_REPO_PATH_RE = re.compile(r"\b(?:src|migrations|tests|app)/[A-Za-z0-9_.\-/]+\.[A-Za-z]{1,5}\b")
+_REPO_PATH_RE = re.compile(
+    r"\b(?:src|migrations|tests|app)/[A-Za-z0-9_\-/]+(?:\.[A-Za-z0-9_\-]+)*\.[A-Za-z]{1,5}\b"
+)
 _MISSING_PROP_RE = re.compile(r"'([^']+)' is a required property")
 _EXTRA_PROP_RE = re.compile(r"\('([^']+)' was unexpected\)")
+
+
+def _extract_markdown_fence(trimmed: str) -> str | None:
+    """Extract content inside outer ``` or ```json fence in O(n) without regex backtracking."""
+    if not trimmed.startswith("```") or not trimmed.endswith("```") or len(trimmed) < 6:
+        return None
+    inner = trimmed[3:-3]
+    if inner.startswith("json"):
+        inner = inner[4:]
+    return inner.strip()
 
 
 @dataclass(frozen=True)
@@ -87,8 +98,8 @@ def grade_json_schema(
             return True, [], None
 
     trimmed = output.strip()
-    fence_match = _FENCE_RE.match(trimmed)
-    if fence_match is not None:
+    unwrapped = _extract_markdown_fence(trimmed)
+    if unwrapped is not None:
         if strict_json_schema:
             return (
                 False,
@@ -102,7 +113,7 @@ def grade_json_schema(
                 ],
                 None,
             )
-        trimmed = fence_match.group(1).strip()
+        trimmed = unwrapped
 
     try:
         parsed = json.loads(trimmed)
@@ -235,7 +246,10 @@ async def _live_judge_score(
     )
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0)) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=4.0),
+            follow_redirects=False,
+        ) as client:
             resp = await client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},

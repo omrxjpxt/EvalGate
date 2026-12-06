@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { buildRunHref } from "@/lib/path-safety";
 import type {
   CaseOutcomeTick,
   EvalRun,
@@ -266,7 +267,7 @@ export function RunsExplorer({
           </div>
           <div className="flex items-center gap-3 shrink-0">
             <Link
-              href={`/runs/${evalCtx.lastTriggeredRun.id}`}
+              href={buildRunHref(evalCtx.lastTriggeredRun.id)}
               className="font-semibold hover:underline"
             >
               Live diff →
@@ -353,7 +354,7 @@ export function RunsExplorer({
                   tabIndex={0}
                   aria-current={isSelected ? "true" : undefined}
                   onClick={() => setSelectedRunId(run.id)}
-                  onDoubleClick={() => router.push(`/runs/${run.id}`)}
+                  onDoubleClick={() => router.push(buildRunHref(run.id))}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
@@ -487,7 +488,7 @@ export function RunsExplorer({
 
               {/* Full-width .cta */}
               <Link
-                href={`/runs/${selectedRun.id}`}
+                href={buildRunHref(selectedRun.id)}
                 className="cta w-full p-[13px] mt-1"
               >
                 <span>Open side-by-side diff</span>
@@ -561,7 +562,7 @@ export function RunsExplorer({
               <div className="lb">
                 <span>Top regressions</span>
                 <Link
-                  href={`/runs/${selectedRun.id}`}
+                  href={buildRunHref(selectedRun.id)}
                   className="m font-normal hover:text-[var(--ink)] transition-colors"
                 >
                   Inspect all
@@ -574,7 +575,7 @@ export function RunsExplorer({
                     return (
                       <Link
                         key={item.caseId}
-                        href={`/runs/${selectedRun.id}?case=${item.caseId}`}
+                        href={buildRunHref(selectedRun.id, item.caseId)}
                         className="rg"
                       >
                         <span className="bad" aria-hidden="true">

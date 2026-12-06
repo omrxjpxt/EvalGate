@@ -1,3 +1,4 @@
+import { isValidResourceId } from "./path-safety";
 import type {
   ContractType,
   CreateEvalRunPayload,
@@ -25,6 +26,12 @@ export class ApiClientError extends Error {
     this.status = status;
     this.code = code;
     this.details = details;
+  }
+}
+
+function assertValidClientResourceId(value: string, label: string): void {
+  if (!isValidResourceId(value)) {
+    throw new ApiClientError(400, "BAD_REQUEST", `Invalid ${label}.`);
   }
 }
 
@@ -93,6 +100,7 @@ export async function createEvalRunBff(
 export async function fetchRunDetailBff(
   id: string
 ): Promise<RunDetailResponse> {
+  assertValidClientResourceId(id, "run ID");
   const res = await fetch(`/api/runs/${encodeURIComponent(id)}`, {
     cache: "no-store",
   });
@@ -103,6 +111,7 @@ export async function fetchSuiteCasesBff(
   suiteSlug: string,
   version?: string
 ): Promise<TestCaseListResponse> {
+  assertValidClientResourceId(suiteSlug, "suite slug");
   const qs = new URLSearchParams();
   if (version) qs.set("version", version);
   const query = qs.toString();
@@ -130,6 +139,7 @@ export async function createSuiteCaseBff(
     rubric: string;
   }
 ): Promise<{ item: GoldenTestCase }> {
+  assertValidClientResourceId(suiteSlug, "suite slug");
   const res = await fetch(
     `/api/suites/${encodeURIComponent(suiteSlug)}/cases`,
     {
@@ -145,6 +155,7 @@ export async function importSuiteJsonlBff(
   suiteSlug: string,
   payload: { jsonl: string; version?: string }
 ): Promise<{ importedCount: number; items: GoldenTestCase[] }> {
+  assertValidClientResourceId(suiteSlug, "suite slug");
   const res = await fetch(
     `/api/suites/${encodeURIComponent(suiteSlug)}/import`,
     {

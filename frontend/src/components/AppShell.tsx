@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { buildRunHref, buildSuiteCaseHref } from "@/lib/path-safety";
 import type {
   CaseDiffStatus,
   EvalRun,
@@ -131,7 +132,7 @@ function AppShellInner({
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const q = paletteQuery.trim().toLowerCase();
-    const diffTargetHref = inspectRunId ? `/runs/${inspectRunId}` : "/";
+    const diffTargetHref = inspectRunId ? buildRunHref(inspectRunId) : "/";
 
     const viewItems: PaletteItem[] = [
       {
@@ -202,7 +203,7 @@ function AppShellInner({
       status: run.verdict,
       action: () => {
         setPaletteOpen(false);
-        router.push(`/runs/${run.id}`);
+        router.push(buildRunHref(run.id));
       },
     }));
 
@@ -215,7 +216,7 @@ function AppShellInner({
       status: tc.lastPrStatus,
       action: () => {
         setPaletteOpen(false);
-        router.push(`/suites?case=${tc.id}`);
+        router.push(buildSuiteCaseHref(tc.id));
       },
     }));
 
@@ -361,7 +362,7 @@ function AppShellInner({
             const targetHref =
               item.href === "/runs"
                 ? inspectRunId
-                  ? `/runs/${inspectRunId}`
+                  ? buildRunHref(inspectRunId)
                   : "/"
                 : item.href;
             return (

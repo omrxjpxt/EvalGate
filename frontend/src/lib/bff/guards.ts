@@ -1,21 +1,89 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import net from "node:net";
 import type { NextResponse } from "next/server";
 import { buildBffErrorResponse, getBffConfig } from "./config";
-import { checkRateLimit } from "./redis-rate-limit";
+import { checkRateLimit, type RateLimitResult } from "./redis-rate-limit";
 
 const SESSION_COOKIE_NAME = "evalgate_session";
+const PLACEHOLDER_DASHBOARD_SECRET = "replace-with-32-byte-random-secret";
+const MAX_LOCAL_FALLBACK_BUCKETS = 2000;
+
+const localFallbackHits = new Map<string, number[]>();
+
+function isUsableDashboardSecret(secret: string): boolean {
+  if (!secret) return false;
+  if (
+    process.env.NODE_ENV === "production" &&
+    secret === PLACEHOLDER_DASHBOARD_SECRET
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export function signOperatorSessionToken(
   sub: string,
   secret: string,
   ttlSeconds = 3600
 ): string {
+  if (!isUsableDashboardSecret(secret)) {
+    throw new Error(
+      "EVALGATE_DASHBOARD_SECRET must be configured with a non-placeholder secret."
+    );
+  }
+  const cleanSub = sub.trim();
+  if (!cleanSub) {
+    throw new Error("Operator session subject must be non-empty.");
+  }
+  if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+    throw new Error("Operator session TTL must be a positive number.");
+  }
+
   const payload = Buffer.from(
-    JSON.stringify({ sub, exp: Date.now() + ttlSeconds * 1000 }),
+    JSON.stringify({ sub: cleanSub, exp: Date.now() + ttlSeconds * 1000 }),
     "utf8"
   ).toString("base64url");
   const sig = createHmac("sha256", secret).update(payload).digest("hex");
   return `${payload}.${sig}`;
+}
+
+export function buildOperatorSessionCookieOptions(ttlSeconds = 3600): {
+  name: string;
+  httpOnly: true;
+  sameSite: "lax";
+  secure: boolean;
+  path: string;
+  maxAge: number;
+} {
+  const config = getBffConfig();
+  const isProdOrHttps =
+    process.env.NODE_ENV === "production" ||
+    config.frontendBaseUrl.startsWith("https://");
+  return {
+    name: SESSION_COOKIE_NAME,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isProdOrHttps,
+    path: "/",
+    maxAge: ttlSeconds,
+  };
+}
+
+export function setOperatorSessionCookie(
+  res: NextResponse,
+  sub: string,
+  secret: string,
+  ttlSeconds = 3600
+): void {
+  const token = signOperatorSessionToken(sub, secret, ttlSeconds);
+  const opts = buildOperatorSessionCookieOptions(ttlSeconds);
+  res.cookies.set(opts.name, token, {
+    httpOnly: opts.httpOnly,
+    sameSite: opts.sameSite,
+    secure: opts.secure,
+    path: opts.path,
+    maxAge: opts.maxAge,
+  });
 }
 
 function parseCookieValue(
@@ -28,7 +96,11 @@ function parseCookieValue(
     const eqIdx = trimmed.indexOf("=");
     if (eqIdx === -1) continue;
     if (trimmed.slice(0, eqIdx).trim() === name) {
-      return trimmed.slice(eqIdx + 1).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+        val = val.slice(1, -1);
+      }
+      return val;
     }
   }
   return null;
@@ -38,16 +110,19 @@ export function verifyOperatorSessionCookie(
   cookieHeader: string | null,
   secret: string
 ): boolean {
-  if (!secret) return false;
+  if (!isUsableDashboardSecret(secret)) return false;
   const rawToken = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
   if (!rawToken) return false;
 
   const dotIdx = rawToken.indexOf(".");
-  if (dotIdx <= 0) return false;
+  if (dotIdx <= 0 || dotIdx !== rawToken.lastIndexOf(".")) return false;
 
   const payloadB64 = rawToken.slice(0, dotIdx);
   const sigHex = rawToken.slice(dotIdx + 1);
-  if (!/^[a-f0-9]+$/i.test(sigHex) || sigHex.length % 2 !== 0) {
+  if (!/^[A-Za-z0-9_-]+$/.test(payloadB64)) {
+    return false;
+  }
+  if (!/^[a-f0-9]{64}$/i.test(sigHex)) {
     return false;
   }
 
@@ -63,44 +138,133 @@ export function verifyOperatorSessionCookie(
   try {
     const decoded = JSON.parse(
       Buffer.from(payloadB64, "base64url").toString("utf8")
-    ) as { exp?: unknown };
-    return typeof decoded.exp === "number" && decoded.exp > Date.now();
+    ) as { sub?: unknown; exp?: unknown };
+    return (
+      typeof decoded.sub === "string" &&
+      decoded.sub.trim().length > 0 &&
+      typeof decoded.exp === "number" &&
+      Number.isFinite(decoded.exp) &&
+      decoded.exp > Date.now()
+    );
   } catch {
     return false;
   }
 }
 
+function normalizeValidatedIp(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let candidate = raw.trim();
+  if (!candidate) return null;
+  if (candidate.toLowerCase().startsWith("::ffff:")) {
+    const v4Part = candidate.slice(7);
+    if (net.isIPv4(v4Part)) {
+      candidate = v4Part;
+    }
+  }
+  return net.isIP(candidate) !== 0 ? candidate : null;
+}
+
 function extractClientIp(req: Request): string {
+  const realIp = normalizeValidatedIp(req.headers.get("x-real-ip"));
+  if (realIp) return realIp;
+
   const xff = req.headers.get("x-forwarded-for");
   if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
+    const entries = xff.split(",");
+    // Rightmost entry is appended by the outermost trusted reverse proxy.
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const ip = normalizeValidatedIp(entries[i]);
+      if (ip) return ip;
+    }
   }
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  return realIp || "127.0.0.1";
+
+  return "127.0.0.1";
+}
+
+function checkInMemoryRateLimit({
+  ip,
+  bucket,
+  maxRequests,
+  windowSec,
+}: {
+  ip: string;
+  bucket: string;
+  maxRequests: number;
+  windowSec: number;
+}): RateLimitResult {
+  const nowMs = Date.now();
+  const cutoff = nowMs - windowSec * 1000;
+  const key = `${bucket}:${ip}`;
+
+  if (
+    !localFallbackHits.has(key) &&
+    localFallbackHits.size >= MAX_LOCAL_FALLBACK_BUCKETS
+  ) {
+    const oldestKey = localFallbackHits.keys().next().value;
+    if (oldestKey) localFallbackHits.delete(oldestKey);
+  }
+
+  const hits = (localFallbackHits.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (hits.length >= maxRequests) {
+    localFallbackHits.set(key, hits);
+    const oldest = hits[0] ?? nowMs;
+    const retryAfterSec = Math.max(
+      1,
+      Math.ceil(Math.max(1000, windowSec * 1000 - (nowMs - oldest)) / 1000)
+    );
+    return { allowed: false, remaining: 0, retryAfterSec };
+  }
+
+  hits.push(nowMs);
+  localFallbackHits.set(key, hits);
+  return {
+    allowed: true,
+    remaining: Math.max(0, maxRequests - hits.length),
+    retryAfterSec: windowSec,
+  };
 }
 
 function isSameOriginMutation(req: Request, frontendBaseUrl: string): boolean {
+  const fetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite === "cross-site") {
+    return false;
+  }
+
   let expectedOrigin: string;
   try {
-    expectedOrigin = new URL(frontendBaseUrl).origin;
+    const expectedUrl = new URL(frontendBaseUrl);
+    if (expectedUrl.protocol !== "http:" && expectedUrl.protocol !== "https:") {
+      return false;
+    }
+    expectedOrigin = expectedUrl.origin;
+    if (!expectedOrigin || expectedOrigin === "null") {
+      return false;
+    }
   } catch {
     return false;
   }
 
   const originHeader = req.headers.get("origin");
-  if (originHeader) {
+  if (originHeader !== null) {
     try {
-      return new URL(originHeader).origin === expectedOrigin;
+      const originUrl = new URL(originHeader.trim());
+      return (
+        (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+        originUrl.origin === expectedOrigin
+      );
     } catch {
       return false;
     }
   }
 
   const refererHeader = req.headers.get("referer");
-  if (refererHeader) {
+  if (refererHeader !== null) {
     try {
-      return new URL(refererHeader).origin === expectedOrigin;
+      const refUrl = new URL(refererHeader.trim());
+      return (
+        (refUrl.protocol === "http:" || refUrl.protocol === "https:") &&
+        refUrl.origin === expectedOrigin
+      );
     } catch {
       return false;
     }
@@ -110,10 +274,108 @@ function isSameOriginMutation(req: Request, frontendBaseUrl: string): boolean {
 }
 
 /**
+ * Streams and bounds request bodies so oversized payloads fail with HTTP 413
+ * without buffering unbounded data into Node.js memory.
+ */
+export async function readBoundedRequestBody(
+  req: Request,
+  maxBytes: number
+): Promise<
+  { ok: true; body: string } | { ok: false; response: NextResponse }
+> {
+  const rawContentLength = req.headers.get("content-length");
+  if (rawContentLength !== null) {
+    if (!/^\d+$/.test(rawContentLength.trim())) {
+      return {
+        ok: false,
+        response: buildBffErrorResponse(
+          400,
+          "BAD_REQUEST",
+          "Invalid Content-Length header."
+        ),
+      };
+    }
+    const declaredBytes = Number.parseInt(rawContentLength.trim(), 10);
+    if (declaredBytes > maxBytes) {
+      return {
+        ok: false,
+        response: buildBffErrorResponse(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          `Request body exceeds maximum allowed size of ${maxBytes} bytes.`
+        ),
+      };
+    }
+  }
+
+  if (!req.body) {
+    return { ok: true, body: "" };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          response: buildBffErrorResponse(
+            413,
+            "PAYLOAD_TOO_LARGE",
+            `Request body exceeds maximum allowed size of ${maxBytes} bytes.`
+          ),
+        };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return {
+      ok: false,
+      response: buildBffErrorResponse(
+        400,
+        "BAD_REQUEST",
+        "Failed to read request body."
+      ),
+    };
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const body = new TextDecoder("utf-8", { fatal: true }).decode(combined);
+    return { ok: true, body };
+  } catch {
+    return {
+      ok: false,
+      response: buildBffErrorResponse(
+        400,
+        "BAD_REQUEST",
+        "Request body must be valid UTF-8."
+      ),
+    };
+  }
+}
+
+/**
  * Enforces SECURITY.md BFF guardrails on mutating Route Handlers:
  * 1. Strict same-origin Origin / Referer validation against FRONTEND_BASE_URL
  * 2. Signed HTTP-only operator cookie (EVALGATE_DASHBOARD_SECRET), with non-prod demo opt-in
- * 3. Redis per-IP sliding-bucket rate limiting
+ * 3. Redis per-IP sliding-window rate limiting (fail-closed in production)
  */
 export async function guardMutation(
   req: Request,
@@ -145,23 +407,15 @@ export async function guardMutation(
   }
 
   const clientIp = extractClientIp(req);
+  let rl: RateLimitResult;
   try {
-    const rl = await checkRateLimit({
+    rl = await checkRateLimit({
       redisUrl: config.redisUrl,
       ip: clientIp,
       bucket: opts.bucket,
       maxRequests: opts.maxRequests,
       windowSec: opts.windowSec,
     });
-    if (!rl.allowed) {
-      return buildBffErrorResponse(
-        429,
-        "RATE_LIMITED",
-        `Rate limit exceeded for ${opts.bucket}. Retry in ${rl.retryAfterSec}s.`,
-        [],
-        { "Retry-After": String(rl.retryAfterSec) }
-      );
-    }
   } catch {
     if (process.env.NODE_ENV === "production") {
       return buildBffErrorResponse(
@@ -170,6 +424,22 @@ export async function guardMutation(
         "Rate limiter dependency unavailable."
       );
     }
+    rl = checkInMemoryRateLimit({
+      ip: clientIp,
+      bucket: opts.bucket,
+      maxRequests: opts.maxRequests,
+      windowSec: opts.windowSec,
+    });
+  }
+
+  if (!rl.allowed) {
+    return buildBffErrorResponse(
+      429,
+      "RATE_LIMITED",
+      `Rate limit exceeded for ${opts.bucket}. Retry in ${rl.retryAfterSec}s.`,
+      [],
+      { "Retry-After": String(rl.retryAfterSec) }
+    );
   }
 
   return null;

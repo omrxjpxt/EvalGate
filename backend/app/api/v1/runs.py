@@ -64,6 +64,10 @@ def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
         raise APIError(400, "BAD_REQUEST", "Invalid pagination cursor.") from exc
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _apply_run_filters(
     stmt: Select[tuple[EvalRun]],
     *,
@@ -80,16 +84,17 @@ def _apply_run_filters(
         stmt = stmt.where(EvalRun.verdict == "FAIL")
 
     if q and q.strip():
-        pattern = f"%{q.strip()}%"
+        escaped = _escape_like(q.strip())
+        pattern = f"%{escaped}%"
         stmt = stmt.where(
             or_(
-                EvalRun.label.ilike(pattern),
-                EvalRun.title.ilike(pattern),
-                EvalRun.branch.ilike(pattern),
-                EvalRun.commit_sha.ilike(pattern),
-                EvalRun.author.ilike(pattern),
-                EvalRun.model.ilike(pattern),
-                EvalRun.chunking.ilike(pattern),
+                EvalRun.label.ilike(pattern, escape="\\"),
+                EvalRun.title.ilike(pattern, escape="\\"),
+                EvalRun.branch.ilike(pattern, escape="\\"),
+                EvalRun.commit_sha.ilike(pattern, escape="\\"),
+                EvalRun.author.ilike(pattern, escape="\\"),
+                EvalRun.model.ilike(pattern, escape="\\"),
+                EvalRun.chunking.ilike(pattern, escape="\\"),
             )
         )
     return stmt
@@ -98,9 +103,9 @@ def _apply_run_filters(
 @router.get("", response_model=RunListResponse)
 async def list_runs(
     filter: Literal["all", "pr", "main", "failed"] = Query(default="all"),
-    q: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=25, ge=1, le=100),
-    cursor: str | None = Query(default=None),
+    cursor: str | None = Query(default=None, max_length=256),
     project: Project = Depends(require_project("runs:read")),
     db: AsyncSession = Depends(get_db),
 ) -> RunListResponse:
@@ -412,8 +417,9 @@ async def trigger_eval_run(
         else:
             provider_name = "gemini"
 
+    target_url = payload.target_url.strip() if payload.target_url else None
     if provider_name == "http-endpoint":
-        if not payload.target_url:
+        if not target_url:
             raise APIError(
                 422,
                 "VALIDATION_ERROR",
@@ -421,7 +427,15 @@ async def trigger_eval_run(
             )
         try:
             await prepare_pinned_target(
-                payload.target_url,
+                target_url,
+                allow_insecure_http=settings.allow_insecure_target_http,
+            )
+        except SSRFValidationError as exc:
+            raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
+    elif target_url is not None:
+        try:
+            await prepare_pinned_target(
+                target_url,
                 allow_insecure_http=settings.allow_insecure_target_http,
             )
         except SSRFValidationError as exc:
@@ -482,7 +496,7 @@ async def trigger_eval_run(
         model=payload.model,
         chunking=payload.chunking,
         suite_version=dv.version,
-        target_url=payload.target_url,
+        target_url=target_url,
         total_cases=dv.case_count,
         evaluated_cases=0,
         passed_cases=0,
