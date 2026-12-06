@@ -3,6 +3,7 @@
 **Automated PR-level LLM evaluation, baseline diff inspection, and fail-closed merge gates.**  
 Catch Draft 2020-12 JSON Schema breakage, ungrounded file citations, p95 latency spikes, and cost regressions before code reaches `main`.
 
+[![CI](https://github.com/omrxjpxt/EvalGate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omrxjpxt/EvalGate/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1d1d1f?style=flat-square)](./LICENSE)
 ![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=nextdotjs)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)
@@ -34,7 +35,7 @@ flowchart LR
 
 ## Core Engineering Capabilities
 
-- **Deterministic 3-Stage Grading Pipeline (`app/services/graders.py`):**
+- **3-Stage Grading Pipeline (`app/services/graders.py`):**
   1. **Draft 2020-12 JSON Schema Validator** with O(n) markdown-fence rejection (`$` root diagnostics on malformed or wrapped JSON).
   2. **Grounded Citation & Fact Checker** verifying cited repository file paths against `context_hint` / `expected_facts`.
   3. **1.0–5.0 Rubric Judge & Policy Gate (`app/services/diff_engine.py`)** paired strictly against the latest passing `main` baseline (`verdict == "PASS"`, handling `null` bootstrap baselines cleanly).
