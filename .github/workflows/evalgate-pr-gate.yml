@@ -1,6 +1,7 @@
 name: EvalGate PR Gate
 
 on:
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
@@ -19,6 +20,7 @@ concurrency:
 jobs:
   evalgate-gate:
     name: Evaluate Golden Suite
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.EVALGATE_API_URL != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: evalgate
+          POSTGRES_PASSWORD: evalgate
+          POSTGRES_DB: evalgate
+        ports:
+          - "5433:5432"
+        options: >-
+          --health-cmd "pg_isready -U evalgate -d evalgate"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://evalgate:evalgate@localhost:5433/evalgate
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        timeout-minutes: 3
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend dependencies
+        working-directory: backend
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Apply migrations and seed database
+        working-directory: backend
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          alembic upgrade head
+          python -m app.db.seed
+
+      - name: Run ruff, mypy, and pytest
+        working-directory: backend
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruff check .
+          mypy app tests
+          pytest -v
+
+      - name: Lint and typecheck CI gate script
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile .github/scripts/evalgate_gate.py
+          ruff check --config backend/pyproject.toml .github/scripts/evalgate_gate.py
+          mypy --strict .github/scripts/evalgate_gate.py
+
+  frontend:
+    name: Frontend Typecheck, Lint & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        timeout-minutes: 3
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Run typecheck, lint, and build
+        working-directory: frontend
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm run lint
+          npm run build
