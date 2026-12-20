@@ -19,7 +19,8 @@
 1. Parse `Authorization: Bearer <token>` (or `X-API-Key: <token>`). Reject malformed or oversized tokens immediately with `401 UNAUTHORIZED`.
 2. Query candidate rows `WHERE key_prefix = :prefix AND revoked_at IS NULL` and verify expiration (`expires_at IS NULL OR expires_at > now()`).
 3. Compute `candidate_hash = hashlib.sha256(row.key_salt + raw_key_bytes).hexdigest()` and verify using constant-time `hmac.compare_digest(candidate_hash, row.key_hash)`.
-4. Enforce `isinstance(matched.scopes, list)` and verify required scope (`runs:read`, `runs:write`, `suites:read`, `suites:write`, `policy:read`, `policy:write`); missing scope returns `403 INSUFFICIENT_SCOPE`.
+4. Enforce `isinstance(matched.scopes, list)` and verify required scope (`projects:read`, `projects:write`, `runs:read`, `runs:write`, `suites:read`, `suites:write`, `policy:read`, `policy:write`); missing scope returns `403 INSUFFICIENT_SCOPE`.
+   - **Operator vs. Project-Scoped Keys (`20261220_0002`):** Rows with `project_id IS NULL` are workspace-wide operator keys (`OPERATOR_SCOPES`, able to list/create projects and switch via `X-EvalGate-Project` or `?project=`). Rows with a non-null `project_id` are single-project CI keys (`PROJECT_SCOPES`) strictly pinned to that project; cross-project lookups return `404` (anti-enumeration).
 5. Revocation sets `revoked_at = now()`, immediately blocking future requests across all worker/API instances.
 
 ---
@@ -63,16 +64,19 @@
 | `DATABASE_URL` | `SecretStr` | Loaded via Pydantic `BaseSettings`; `normalize_async_database_url` rewrites `postgres://` and `postgresql://` to `postgresql+asyncpg://`. Never printed or logged unredacted. |
 | `REDIS_URL` | `SecretStr` | Loaded via Pydantic `BaseSettings`; credentials redacted in logs and error payloads. |
 | `EVALGATE_API_KEY` | `SecretStr` | Used by CI runners (`${{ secrets.EVALGATE_API_KEY }}`) and Next.js server BFF only. |
-| `GEMINI_API_KEY` / `OPENAI_API_KEY` | `SecretStr` | Passed strictly in outbound LLM provider headers inside worker memory. |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | `SecretStr` | Loaded from root `.env`; passed strictly in outbound LLM provider headers inside worker memory. Never echoed by `/api/v1/providers/status`. |
+| `EVALGATE_JUDGE_MODEL` | `str = "gemini-3.5-flash-lite"` | Model ID validated by `_SAFE_GEMINI_MODEL_RE` for Stage 2 rubric grading. |
 | `GITHUB_TOKEN` | `SecretStr` | Scoped strictly to `pull_requests: write` and `statuses: write`. When unset locally, GitHub sync cleanly executes in `dry_run` mode. |
 | `EVALGATE_DASHBOARD_SECRET` | `SecretStr` | Signs HTTP-only operator session cookies (`openssl rand -hex 32`); defaults empty (fail-closed) in `.env.example` and `frontend/.env.example`. |
 | `EVALGATE_ALLOW_DEMO_MUTATIONS` | `bool = false` | Defaults to `false` in `.env.example` and `frontend/.env.example`. Set `true` only for local unauthenticated dev UI writes; always ignored when `NODE_ENV=production`. |
 | `FRONTEND_BASE_URL` | `str` | Canonical UI origin validated as `http:`/`https:` without credentials for CORS, BFF `Origin` checks, and PR deep links (`http://localhost:3000` locally). |
-| `ALLOW_INSECURE_TARGET_HTTP` | `bool = false` | Controls whether non-HTTPS `targetUrl` is permitted outside local dev; private/loopback/metadata IP blocks remain enforced by default. |
+| `ALLOW_INSECURE_TARGET_HTTP` | `bool = false` | Non-prod HTTP opt-in for target URLs; always forced `false` when `ENVIRONMENT=production`. |
+| `EVALGATE_ALLOW_LOCAL_TARGETS` | `bool = false` | Non-prod loopback-only opt-in (`127.0.0.1` / `localhost` / `::1`) for local Ollama/vLLM/HTTP targets. Cloud metadata IPs (`169.254.169.254`, `fd00:ec2::254`) remain blocked, DNS rebinding to non-loopback fails closed, and flag is forcibly `false` when `ENVIRONMENT=production`. |
+| `EVALGATE_CLI_ALLOW_LOCALHOST` | `bool = false` | Opt-in flag in `.github/scripts/evalgate_gate.py` for local CLI testing against `127.0.0.1`. Unconditionally ignored/forced `false` when `GITHUB_ACTIONS=true`. |
 
 - **Container & Compose Hardening (`docker-compose.yml`, `backend/Dockerfile`, `backend/.dockerignore`):**
   - `docker-compose.yml` binds published ports strictly to `127.0.0.1` (`5433`, `6379`, and optional `app`-profile `8000`) and sets `security_opt: [no-new-privileges:true]`.
-  - `backend/Dockerfile` runs a multi-stage `python:3.12-slim` image as unprivileged `USER 10001:10001` with read-only `root:evalgate` permissions and container `HEALTHCHECK` supporting both `uvicorn /healthz` and `arq` Redis `PING`.
+  - `backend/Dockerfile` runs a multi-stage `python:3.12-slim` image as unprivileged `USER 10001:10001` (`uid=10001(evalgate) gid=10001(evalgate)`, verified live via `docker compose --profile app exec`) with read-only `root:evalgate` permissions and container `HEALTHCHECK` supporting both `uvicorn /healthz` and `arq` Redis `PING`.
   - `.env` and `frontend/.env.local` remain gitignored; only `.env.example` and `frontend/.env.example` with safe fail-closed defaults are committed.
 
 ---
@@ -96,13 +100,14 @@ When an evaluation supplies a `targetUrl` (validated on `POST /api/v1/runs` rega
 
 ### 5.2 GitHub Actions PR Gate Hardening (`.github/workflows/evalgate-pr-gate.yml`, `.github/scripts/evalgate_gate.py`)
 - **Minimal Permissions & Expression Safety:** Workflow restricts `permissions` to `contents: read`, `pull-requests: write`, `statuses: write`; sets `persist-credentials: false` on `actions/checkout@v4`; enforces step/job `timeout-minutes`; and passes all GitHub context values exclusively through `env:` (zero `${{ ... }}` interpolation inside `run:`).
-- **Hardened Python Stdlib Runner:** Uses an explicit `urllib.request.OpenerDirector` (`HTTPHandler`, TLS-verified `HTTPSHandler`, `_NoRedirectHandler` blocking 3xx, no `FileHandler`), enforces URL & SSRF IP/DNS checks on `EVALGATE_API_URL`, `FRONTEND_BASE_URL`, and public-HTTPS `TARGET_URL`, validates `run_id` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` + `quote(..., safe="")`), caps responses at `1 MiB`, redacts secrets in logs, and sanitizes PR strings in `$GITHUB_STEP_SUMMARY`.
+- **Hardened Python Stdlib Runner:** Uses an explicit `urllib.request.OpenerDirector` (`HTTPHandler`, TLS-verified `HTTPSHandler`, `_NoRedirectHandler` blocking 3xx, no `FileHandler`), enforces URL & SSRF IP/DNS checks on `EVALGATE_API_URL`, `FRONTEND_BASE_URL` (requiring `https` public hosts unless local `EVALGATE_CLI_ALLOW_LOCALHOST=true`, which is forcibly ignored when `GITHUB_ACTIONS=true`), and public-HTTPS `TARGET_URL`, validates `run_id` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` + `quote(..., safe="")`), caps responses at `1 MiB` and `$GITHUB_STEP_SUMMARY` at `900_000` bytes, redacts secrets in logs, and sanitizes PR strings.
 
 ---
 
 ## 6. Secret Redaction & ReDoS Protection
 
 - **Synchronous Redaction (`backend/app/core/redaction.py`):** Runs inside `structlog` (after `structlog.processors.format_exc_info` so exception tracebacks are scrubbed too), `error_json_response` (scrubbing both `message` and `details` via `redact_value`), provider error paths, and worker persistence before writing `eval_results` or `eval_runs` to PostgreSQL.
+- **Pre-Persistence Error Bounding (`sanitize_provider_error()`):** Runs `redact_secrets()` *before* collapsing whitespace and slicing to `MAX_PROVIDER_ERROR_LENGTH = 512`, preventing secrets straddling the truncation boundary from leaking partial prefixes into `eval_results.provider_error`.
 - **ReDoS Prevention (`backend/app/services/graders.py`):** Uses an O(n) `_extract_markdown_fence()` parser instead of backtracking regexes for markdown fence validation.
 
 ### Redacted Patterns (replaced with `[REDACTED]`)

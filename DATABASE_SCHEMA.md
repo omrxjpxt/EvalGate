@@ -27,10 +27,21 @@ erDiagram
 
 ---
 
-## 2. Core Tables & Exact DDL Specifications
+## 2. Migration History (`backend/alembic/versions/`)
 
-### 2.1 `projects`
-Stores repository configuration corresponding to `REPO_META` (`acme/codebase-ai`).
+| Revision | Down Revision | Summary |
+| :--- | :--- | :--- |
+| `20261204_0001` | *(base)* | Initial 8-table schema (`projects`, `api_keys`, `suites`, `dataset_versions`, `test_cases`, `gate_policies`, `eval_runs`, `eval_results`) |
+| `20261220_0002` | `20261204_0001` | Nullable `api_keys.project_id` (operator/workspace keys) + `projects.display_name` |
+| `20261220_0003` | `20261220_0002` | Nullable `eval_results.provider_error` (`VARCHAR(512)`) for bounded, redacted provider telemetry |
+| `20261220_0004` | `20261220_0003` | `eval_results.judge_source` (`VARCHAR(16)`, `DEFAULT 'heuristic'`, check `('llm', 'heuristic')`) |
+
+---
+
+## 3. Core Tables & Exact DDL Specifications
+
+### 3.1 `projects`
+Stores repository configuration corresponding to `REPO_META` (`acme/codebase-ai`) and user-created projects.
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
@@ -38,6 +49,7 @@ Stores repository configuration corresponding to `REPO_META` (`acme/codebase-ai`
 | `slug` | `VARCHAR(160)` | `NOT NULL UNIQUE` | URL-safe repo identifier, e.g. `acme/codebase-ai` |
 | `org` | `VARCHAR(80)` | `NOT NULL` | GitHub org/owner (`acme`) |
 | `name` | `VARCHAR(80)` | `NOT NULL` | Repo name (`codebase-ai`) |
+| `display_name` | `VARCHAR(120)` | `NULLABLE` | Optional human-friendly label (added in `20261220_0002`) |
 | `default_branch` | `VARCHAR(120)` | `NOT NULL DEFAULT 'main'` | Protected baseline branch |
 | `active_suite_id` | `UUID` | `NULLABLE` | Convenience FK set after initial suite creation (`ON DELETE SET NULL`) |
 | `github_installation_id` | `BIGINT` | `NULLABLE` | Optional GitHub App installation ID for PR comments/statuses |
@@ -56,7 +68,7 @@ Stores salted SHA-256 hashes of project CI and API credentials. Raw keys are dis
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Key record ID |
-| `project_id` | `UUID` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` | Owning project |
+| `project_id` | `UUID` | `NULLABLE REFERENCES projects(id) ON DELETE CASCADE` | Owning project for project-scoped CI keys; `NULL` for operator/workspace keys (`20261220_0002`) |
 | `name` | `VARCHAR(100)` | `NOT NULL` | Label, e.g. `GitHub Actions CI` |
 | `key_prefix` | `VARCHAR(20)` | `NOT NULL` | Visible lookup prefix, e.g. `eg_live_9f3a` |
 | `key_salt` | `BYTEA` | `NOT NULL` | 16-byte CSPRNG per-key random salt |
@@ -80,7 +92,7 @@ Logical container for a repository's golden evaluation suite (`codebase-ai-core`
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Suite identifier |
-| `project_id` | `UUID` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` | Owning project |
+| `project_id` | `UUID` | `NULLABLE REFERENCES projects(id) ON DELETE CASCADE` | Owning project for project-scoped CI keys; `NULL` for operator/workspace keys (`20261220_0002`) |
 | `slug` | `VARCHAR(120)` | `NOT NULL` | Short slug matching `REPO_META.suiteName` (`codebase-ai-core`) |
 | `name` | `VARCHAR(160)` | `NOT NULL` | Display suite name |
 | `description` | `TEXT` | `NOT NULL DEFAULT ''` | Suite purpose description |
@@ -169,7 +181,7 @@ Represents an execution of a golden suite against a branch/PR/commit, mapping 1:
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Internal immutable run UUID |
 | `slug` | `VARCHAR(64)` | `NULLABLE` | Optional human-readable identifier (e.g. `run-pr-42` for seed parity); API resolves `{run_id}` by UUID or `slug` |
-| `project_id` | `UUID` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` | Owning project |
+| `project_id` | `UUID` | `NULLABLE REFERENCES projects(id) ON DELETE CASCADE` | Owning project for project-scoped CI keys; `NULL` for operator/workspace keys (`20261220_0002`) |
 | `dataset_version_id` | `UUID` | `NOT NULL REFERENCES dataset_versions(id)` | Evaluated snapshot |
 | `baseline_run_id` | `UUID` | `NULLABLE REFERENCES eval_runs(id) ON DELETE SET NULL` | Self-FK to paired latest `PASS` `main` baseline (`NULL` on first bootstrap run) |
 | `superseded_by_run_id` | `UUID` | `NULLABLE REFERENCES eval_runs(id) ON DELETE SET NULL` | Self-FK populated when newer PR force-push cancels this run |
@@ -182,8 +194,8 @@ Represents an execution of a golden suite against a branch/PR/commit, mapping 1:
 | `baseline_branch` | `VARCHAR(120)` | `NOT NULL DEFAULT 'main'` | Baseline branch name |
 | `baseline_sha` | `VARCHAR(40)` | `NOT NULL DEFAULT ''` | Baseline commit SHA (`a81c4f2`, empty string on bootstrap) |
 | `provider` | `VARCHAR(32)` | `NOT NULL DEFAULT 'gemini'` | `gemini`, `openai-compatible`, `mock-deterministic`, `http-endpoint` |
-| `model` | `VARCHAR(120)` | `NOT NULL` | Candidate model identifier (`gemini-2.0-flash`) |
-| `chunking` | `VARCHAR(80)` | `NOT NULL` | Chunking strategy (`ast-treesitter`, `regex-512`) |
+| `model` | `VARCHAR(120)` | `NOT NULL` | Candidate model identifier (default `gemini-3.5-flash-lite`) |
+| `chunking` | `VARCHAR(80)` | `NOT NULL` | Prompt / Config Variant identifier (accepts `configVariant` alias on `POST /api/v1/runs`; DB column kept for backwards compatibility) |
 | `suite_version` | `VARCHAR(32)` | `NOT NULL` | Denormalized version label (`v2.4`) |
 | `target_url` | `TEXT` | `NULLABLE` | Optional validated HTTP Endpoint target URL |
 | `total_cases` | `INTEGER` | `NOT NULL` | Total cases in dataset version |
@@ -240,9 +252,11 @@ Per-case grading output for each run, paired with `baseline_result_id` to materi
 | `latency_ms` | `INTEGER` | `NOT NULL CHECK (latency_ms >= 0)` | End-to-end call duration in ms |
 | `cost_usd` | `NUMERIC(10,4)` | `NOT NULL DEFAULT 0.0000` | Case token cost |
 | `judge_score` | `NUMERIC(3,2)` | `NOT NULL CHECK (judge_score BETWEEN 1.00 AND 5.00)` | 1–5 rubric score |
+| `judge_source` | `VARCHAR(16)` | `NOT NULL DEFAULT 'heuristic' CHECK (judge_source IN ('llm', 'heuristic'))` | Grading provenance (`20261220_0004`): live Gemini judge vs deterministic fallback |
 | `judge_rationale` | `TEXT` | `NOT NULL` | Rubric justification |
 | `schema_valid` | `BOOLEAN` | `NOT NULL DEFAULT true` | Draft 2020-12 contract result |
 | `schema_errors` | `JSONB` | `NOT NULL DEFAULT '[]'::jsonb` | `SchemaValidationError[]` (`path`, `expected`, `actual`, `message`) |
+| `provider_error` | `VARCHAR(512)` | `NULLABLE` | Bounded, pre-redacted transport/auth/429 error (`20261220_0003`); `NULL` when model responded |
 | `citation_grounded` | `BOOLEAN` | `NOT NULL DEFAULT true` | Citation/tree-path grounding check |
 | `output` | `TEXT` | `NOT NULL` | Secret-redacted model output payload |
 | `retrieved_chunks` | `INTEGER` | `NOT NULL DEFAULT 0` | RAG chunk count |

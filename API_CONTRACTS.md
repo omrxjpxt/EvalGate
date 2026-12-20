@@ -82,10 +82,20 @@ Readiness probe checking PostgreSQL `SELECT 1` and Redis `PING` (`< 200ms`). Ret
 
 ---
 
-### 2.2 Project Metadata
+### 2.2 Projects & Providers
+
+#### `GET /api/v1/projects`
+Lists accessible projects (all workspace projects for operator keys; bound project only for project-scoped CI keys).
+- **Response (`200 OK`):** `{ "items": ProjectSummary[], "total": number, "isOperator": boolean }`
+- Each `ProjectSummary` includes `slug`, `org`, `name`, `defaultBranch`, `defaultSuiteSlug`, `suiteVersion`, `baselineSha`, and `runCount`.
+
+#### `POST /api/v1/projects` *(operator keys only — requires `projects:write`)*
+Provisions a new isolated project, empty default suite (`v1.0`, `0` cases), default `gate_policy`, and a **one-time project-scoped CI key** (`eg_live_...`).
+- **Request Body:** `{ "slug": "org/repo", "name": "Display Name", "defaultBranch": "main", "defaultSuiteSlug": null }`
+- **Response (`201 Created`):** `{ "project": ProjectSummary, "apiKey": "eg_live_...", "apiKeyPrefix": "eg_live_..." }` (plaintext `apiKey` is returned exactly once and never persisted).
 
 #### `GET /api/v1/projects/{project_slug}`
-Maps 1:1 to `REPO_META` for `AppShell.tsx` header breadcrumb & `main@sha` status pill. `baselineSha` reflects the latest `PASS` run on `defaultBranch` (or `null` before the first passing baseline run completes).
+Maps 1:1 to `REPO_META` for `AppShell.tsx` header breadcrumb & `main@sha` status pill. Supports `?project=` query override and `X-EvalGate-Project` header scoping across dashboard routes. `baselineSha` reflects the latest `PASS` run on `defaultBranch` (or `null` before the first passing baseline run completes).
 
 **Response (`200 OK`):**
 ```json
@@ -99,6 +109,10 @@ Maps 1:1 to `REPO_META` for `AppShell.tsx` header breadcrumb & `main@sha` status
   "baselineSha": "a81c4f2"
 }
 ```
+
+#### `GET /api/v1/providers/status` *(requires `runs:read`)*
+Returns server-side provider readiness without exposing secrets (`configured`, `simulated`, `allowLocalTargets`, `missingEnvHint`, `defaultBaseUrl` with credentials/query stripped, `defaultModel`, `supportedModels`).
+- Live Gemini catalog returned: `defaultModel: "gemini-3.5-flash-lite"`, `supportedModels: ["gemini-3.5-flash-lite", "gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen"]` (custom valid IDs matching `_SAFE_GEMINI_MODEL_RE` are also accepted on `POST /api/v1/runs`).
 
 ---
 
@@ -128,7 +142,8 @@ Powers `/` (`RunsExplorer` + sticky right inspector) and `⌘K` palette run look
       "baselineRunId": "run-main-41",
       "baselineBranch": "main",
       "baselineSha": "a81c4f2",
-      "model": "gemini-2.0-flash",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
       "chunking": "ast-treesitter",
       "suiteVersion": "v2.4",
       "totalCases": 25,
@@ -144,6 +159,7 @@ Powers `/` (`RunsExplorer` + sticky right inspector) and `⌘K` palette run look
       "costDeltaPct": -38.5,
       "avgJudgeScore": 4.18,
       "schemaErrors": 2,
+      "providerErrorCount": 0,
       "ungroundedCitationCount": 1,
       "verdict": "FAIL",
       "supersededByRunId": null,
@@ -193,12 +209,14 @@ Triggers an asynchronous evaluation run from CI (`.github/workflows/evalgate-pr-
   "suiteName": "codebase-ai-core",
   "suiteVersion": "v2.4",
   "provider": "gemini",
-  "model": "gemini-2.0-pro-exp",
-  "chunking": "ast-treesitter",
+  "model": "gemini-3.5-flash-lite",
+  "chunking": "baseline-v1",
+  "configVariant": "baseline-v1",
   "targetUrl": null
 }
 ```
 - `provider`: `"gemini" | "openai-compatible" | "mock-deterministic" | "http-endpoint"` (inferred cleanly as `"mock-deterministic"` when `model === "mock-deterministic"`).
+- `configVariant` is accepted as an optional alias for `chunking` (if both are omitted, defaults to `"default"`).
 
 **Response (`202 Accepted`):** Returns `{ "run": EvalRun }` matching the newly inserted `RUNNING` run (`"completedAt": "Running · 0/25"`).
 
@@ -249,9 +267,11 @@ Powers `/runs/[id]` (`RunDiffInspector`), `CaseBarcode`, and `/policies` live sa
         "latencyMs": 540,
         "costUsd": 0.0017,
         "judgeScore": 5.0,
+        "judgeSource": "llm",
         "judgeRationale": "Exact CitationPayload.v2 JSON match with valid [42, 68] integer tuple.",
         "schemaValid": true,
         "schemaErrors": [],
+        "providerError": null,
         "output": "{ ... }",
         "retrievedChunks": 3,
         "promptTokens": 1820
@@ -263,6 +283,7 @@ Powers `/runs/[id]` (`RunDiffInspector`), `CaseBarcode`, and `/policies` live sa
         "latencyMs": 622,
         "costUsd": 0.0009,
         "judgeScore": 1.0,
+        "judgeSource": "heuristic",
         "judgeRationale": "Schema violation: returned line_range as string \"42-68\" and invented AST chunk range ending at line 69.",
         "schemaValid": false,
         "schemaErrors": [
@@ -273,6 +294,7 @@ Powers `/runs/[id]` (`RunDiffInspector`), `CaseBarcode`, and `/policies` live sa
             "message": "line_range must be a 2-element integer tuple [startLine, endLine]"
           }
         ],
+        "providerError": null,
         "output": "{ ... }",
         "retrievedChunks": 2,
         "promptTokens": 1410
@@ -402,8 +424,10 @@ Validates ranges (`minPassRatePct` 0..100, `maxPassDropPct` 0..50, `minAvgJudgeS
 
 | Frontend Surface / Helper (`api-server.ts` / `api-client.ts`) | Next.js BFF Route | Target Backend Endpoint |
 | :--- | :--- | :--- |
-| `AppShell` header & `fetchProjectMeta()` | SSR server fetch | `GET /api/v1/projects/acme%2Fcodebase-ai` |
-| `RunsExplorer` (`fetchRunsList` / `fetchRunsBff`) | `GET /api/runs` | `GET /api/v1/runs` (includes `outcomeTrack` + `topRegressions`) |
+| `AppShell` header & `fetchProjectMeta()` | SSR server fetch | `GET /api/v1/projects/{slug}` |
+| `AppShell` Project Switcher & `+ New project` | `GET` / `POST /api/projects` & `POST /api/projects/active` | `GET` / `POST /api/v1/projects` (cookie-backed active project) |
+| `AppShell` Run eval modal provider badges | `GET /api/providers/status` | `GET /api/v1/providers/status` |
+| `RunsExplorer` (`fetchRunsList` / `fetchRunsBff`) | `GET /api/runs` | `GET /api/v1/runs` (includes `provider`, `providerErrorCount`, `outcomeTrack`, `topRegressions`) |
 | `AppShell` Run eval modal (`createEvalRunBff`) & SSE | `POST /api/runs` & `GET /api/runs/[id]/stream` | `POST /api/v1/runs` & `GET /api/v1/runs/{id}/stream` |
 | `RunDiffInspector` (`fetchRunDetail` / `fetchRunDetailBff`) | `GET /api/runs/[id]` | `GET /api/v1/runs/{id}` |
 | `SuitesManager` (`fetchSuiteVersions` / `fetchSuiteCasesBff`) | `GET /api/suites/[slug]/versions` & `/cases` | `GET /api/v1/suites/codebase-ai-core/versions` & `/cases` |

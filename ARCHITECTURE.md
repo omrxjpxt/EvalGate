@@ -2,10 +2,10 @@
 
 **Stack (locked per [AGENTS.md](./AGENTS.md)):**  
 - **Frontend:** Next.js 15 (App Router, TypeScript, Tailwind CSS) in `/frontend`  
-- **Backend API & Worker:** FastAPI (Python 3.12+, Pydantic v2, async SQLAlchemy 2.0, Alembic) + ARQ worker in `/backend`  
+- **Backend API & Worker:** FastAPI (Python 3.12+, Pydantic v2, async SQLAlchemy 2.0, Alembic — 4 migrations through `20261220_0004`) + ARQ worker in `/backend`  
 - **Persistence & Queue:** PostgreSQL 16 + Redis 7  
-- **Model Providers:** Google Gemini API, OpenAI-Compatible API, Deterministic Mock Provider, SSRF-guarded HTTP Endpoint Mode  
-- **Orchestration:** Docker Compose
+- **Model Providers:** Google Gemini API (`gemini-3.5-flash-lite`, `gemini-helium`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus custom IDs), OpenAI-Compatible API, Deterministic Mock Provider (`MOCK`), SSRF-guarded HTTP Endpoint Mode  
+- **Orchestration:** Docker Compose (root `.env` loaded automatically by backend services)
 
 ---
 
@@ -97,14 +97,15 @@ sequenceDiagram
 - **Stale Run Heartbeat & Reaper Cron:**
   - Worker updates `eval_runs.last_heartbeat_at = now()` after each persisted case result.
   - Scheduled ARQ cron `reap_stale_runs` runs every `60s`, finding `WHERE verdict = 'RUNNING' AND last_heartbeat_at < now() - interval '5 minutes'`, marking them `verdict = 'FAIL'` (`rule_violations = ["Worker heartbeat expired after unexpected crash/timeout"]`), and reporting `failure` commit status (fail-closed).
-- **Bounded Parallelism:** An `asyncio.Semaphore(settings.CASE_CONCURRENCY)` (default `5`) limits concurrent in-flight LLM requests per evaluation run.
+- **Bounded Parallelism & Free-Tier Gemini Pacing:** An `asyncio.Semaphore(settings.CASE_CONCURRENCY)` (default `5`) limits concurrent in-flight requests for non-Gemini providers, while `run_snapshot.provider == "gemini"` runs sequentially (`Semaphore(1)`) and honors bounded `429` `Retry-After` headers (capped at `30.0s`) + jitter to stay safely inside free-tier RPM limits.
+- **Provider Error Telemetry:** When a case fails at the transport/auth/429 layer before returning model output, the worker runs `sanitize_provider_error()` (redacts secrets *before* truncating to `512` chars), stores `eval_results.provider_error`, sets `schema_valid = True`, `schema_errors = []`, and `judge_source = "heuristic"`, keeping infrastructure outages distinct from model JSON Schema regressions.
 
 ### 3.3 Provider Layer (`app/providers`)
-All providers implement a unified async protocol returning `ProviderResponse(output, latency_ms, prompt_tokens, completion_tokens, cost_usd, retrieved_chunks, raw_meta)`:
-1. **`GeminiProvider`:** Calls Google Gemini REST/SDK (`gemini-2.0-flash`, `gemini-1.5-pro`, `gemini-2.0-pro-exp`) using system instructions specifying the `contractType` (`JSON Schema` / `Grounded Prose` / `Code Patch`) and context hints, computing token-rate cost per call.
-2. **`OpenAICompatibleProvider`:** Speaks standard `/v1/chat/completions` against configurable `OPENAI_BASE_URL` and API key for OpenAI, Azure, vLLM, or local Ollama/LiteLLM gateways.
-3. **`MockDeterministicProvider` (`mock-deterministic`):** Zero-network provider seeded by `(case_key, branch, commit_sha, model, chunking)` so test suites and smoke checks execute deterministically in milliseconds—capable of reproducing passing runs (`main`), schema/grounding regressions (`feat/ast-chunking-flash`), and improvements cleanly.
-4. **`HttpEndpointProvider`:** Used when an evaluation specifies a `targetUrl` for an external RAG/agent service under test (e.g., ephemeral PR preview deployment). Issues a standardized JSON request `{caseId, question, contextHint, chunking}` after passing [SECURITY.md](./SECURITY.md) SSRF resolution pinning.
+All providers implement a unified async protocol returning `ProviderResult(output, latency_ms, prompt_tokens, completion_tokens, cost_usd, retrieved_chunks)`:
+1. **`GeminiProvider` (`gemini`):** Calls Google Gemini REST API (`gemini-3.5-flash-lite` default, `gemini-helium`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus any `_SAFE_GEMINI_MODEL_RE` custom ID such as `gemini-4-neon` or `gemini-4-carbon`). Skips internal `thought: true` parts (`extract_gemini_text`), counts `candidatesTokenCount + thoughtsTokenCount` (`extract_gemini_usage`), computes USD estimates from `GEMINI_PRICING_PER_1M`, parses `429` `Retry-After` headers (capped at `30.0s`), and reads `GEMINI_API_KEY` from root `.env`.
+2. **`OpenAICompatibleProvider` (`openai-compatible`):** SSRF-pinned `/v1/chat/completions` client supporting OpenAI, Groq, OpenRouter, Ollama, and vLLM gateways (`OPENAI_COMPATIBLE_BASE_URL` / `OPENAI_API_KEY`; loopback permitted only in non-production with `EVALGATE_ALLOW_LOCAL_TARGETS=true`).
+3. **`MockDeterministicProvider` (`mock-deterministic`):** Zero-network provider seeded by `(case_key, branch, commit_sha, model, chunking)` for deterministic offline testing and demos. Tagged with `MOCK` across dashboard views and PR Gate summaries.
+4. **`HttpEndpointProvider` (`http-endpoint`):** Sends `{caseId, question, contextHint, chunking, contractType}` to an external staging/preview URL after passing [SECURITY.md](./SECURITY.md) SSRF resolution pinning.
 
 ### 3.4 Three-Stage Grading & Diff Engine (`app/services/graders.py`, `app/services/diff_engine.py`)
 
@@ -121,9 +122,9 @@ Each test case passes sequentially through up to three graders before producing 
 2. **Stage 2 — Grounded Citations & Fact Grader:**
    - Extracts cited repository file paths and verifies each against candidate output expectations and known repository path rules (`requireGroundedCitations`).
    - Evaluates deterministic keyword/assertion anchors from `expected_facts[]` when running in deterministic or hybrid mode.
-3. **Stage 3 — LLM-as-Judge Rubric Scorer (`1.0–5.0`):**
-   - Evaluates candidate output against `(question, expected_facts, rubric)` to emit `judge_score` (`1.0` to `5.0`) and a concise single-sentence `judge_rationale`.
-   - Under `mock-deterministic` mode, computes deterministic score & rationale strictly from schema validity, expected-fact coverage, and seeded behavior (zero network dependency).
+3. **Stage 3 — LLM-as-Judge Rubric Scorer (`1.0–5.0`) & Provenance (`judge_source`):**
+   - When `provider_name != "mock-deterministic"`, Stage 1 schema validation and grounding pass, and `GEMINI_API_KEY` is configured, calls **`EVALGATE_JUDGE_MODEL`** (default `gemini-3.5-flash-lite`), skips thinking parts, unwraps markdown-fenced or brace-wrapped JSON (`_parse_judge_json`), retries once on `429` honoring `Retry-After` (capped at `15.0s`), and persists **`judge_source = "llm"`**.
+   - If `GEMINI_API_KEY` is unset, Stage 1 already failed, `provider_name == "mock-deterministic"`, or the judge call fails, falls back cleanly to deterministic rubric scoring and persists **`judge_source = "heuristic"`** (rendered explicitly as **`LLM Judge`** vs **`Heuristic`** badges in Diff Inspector).
    - **Per-Case Verdict:** A case fails (`verdict = "FAIL"`) if `strictJsonSchema` fails (`not schema_valid`), `requireGroundedCitations` fails, or `judge_score < 3.0` (or explicit critical contract failure).
 
 #### Baseline Pairing & Diff Status Classification
@@ -184,9 +185,9 @@ Evalgate/
     │   ├── db/                     # async engine, session, seed & seed_data
     │   ├── models/                 # SQLAlchemy 2.0 ORM models
     │   ├── schemas/                # Pydantic v2 CamelModel DTOs matching types.ts
-    │   ├── api/v1/                 # runs, suites, policies, health routers
-    │   ├── providers/              # gemini, openai_compat, mock_deterministic, http_endpoint
+    │   ├── api/v1/                 # projects, providers, runs, suites, policies, health routers
+    │   ├── providers/              # gemini, openai_compatible, mock_deterministic, http_endpoint
     │   ├── services/               # graders, diff_engine, runs_presenter, github_reporter
     │   └── worker/                 # ARQ WorkerSettings & run_evaluation / reap_stale_runs tasks
-    └── tests/                      # pytest unit, integration, security, SSRF, and worker tests
+    └── tests/                      # 12 pytest modules (58 tests): unit, integration, security, SSRF, telemetry, judge
 ```

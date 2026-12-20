@@ -1,6 +1,6 @@
 # EvalGate — Backend Testing & Verification Strategy
 
-**Test Runner:** `pytest` (44 tests) + `pytest-asyncio` + `httpx` (`ASGITransport`) + `respx`  
+**Test Runner:** `pytest` (58 tests across 12 modules) + `pytest-asyncio` + `httpx` (`ASGITransport`) + `respx`  
 **Zero-Spend Guarantee:** All unit, integration, and smoke tests run against `mock-deterministic` and mocked HTTP transports—zero live Gemini/OpenAI or GitHub network calls required in CI.
 
 ---
@@ -17,7 +17,11 @@ backend/tests/
 ├── test_seed_and_runs.py             # Idempotent seed, /health, /api/v1/runs camelCase/pagination, 404 anti-enumeration
 ├── test_suites_and_policies.py       # Suite versions, case creation, atomic JSONL import, GET/PUT policies
 ├── test_github_reporter.py           # Dry-run mode, respx PR comment upsert/PATCH, stale commit guard
-└── test_arq_worker.py                # Force-push cancellation, idempotent resume, 429 per-case retries, stale reaper
+├── test_arq_worker.py                # Force-push cancellation, idempotent resume, 429 per-case retries, stale reaper
+├── test_projects_and_multi_tenant.py # Multi-project CRUD, operator vs project-scoped keys, isolation
+├── test_providers_and_openai_compat.py # /providers/status redaction, preflight guards, OpenAI-compat SSRF/local opt-in
+├── test_upgrade3_telemetry.py        # sanitize_provider_error, configVariant alias, provider error vs schema separation
+└── test_upgrade4_gemini_and_judge.py # Live Gemini catalog/pricing, thinking parts, 429 Retry-After, LLM vs heuristic judge
 ```
 
 ---
@@ -90,11 +94,21 @@ backend/tests/
 
 ---
 
-## 4. Verification Commands
+## 4. Live Verification Record (Upgrades 1–4 & Milestones 3–4)
+
+- **Multi-Project & BFF Write E2E (`http://localhost:3000`):** Verified `+ New project` creation & one-time `eg_live_...` copy toggle (`Copy` → `Copied`), cross-route/narrow-viewport `Switch project` visibility, `POST /api/suites/[slug]/cases` (`201`), `POST /api/suites/[slug]/import` (`201`), `PUT /api/policies` (`200`), and `mock-deterministic` `MOCK` badge rendering with `0` console/page/hydration errors.
+- **Zero-Mock Live Gemini E2E (`omrxjpxt/evalgate-live-gemini`):** Verified live `gemini-3.5-flash-lite` baseline (`main`, `baseline-v1`: `PASS`, `100.0%`, p95 `2595ms`, `\$0.0008`, 3/3 `LLM Judge` `5.0/5.0`) and candidate PR run (`feat/strict-triage`, `candidate-v2`: `PASS`, `100.0%`, p95 `1963ms`, `\$0.0007`, 3/3 `LLM Judge` `5.0/5.0`, `0` provider/schema errors, no `MOCK` badge).
+- **Live PR Gate CLI (`.github/scripts/evalgate_gate.py`):** Verified SSRF lockout (`GITHUB_ACTIONS=true` blocks `127.0.0.1` even with `EVALGATE_CLI_ALLOW_LOCALHOST=true`), `FAIL` gate (`exit=1`, sanitized `505`-byte summary), and `PASS` gate (`exit=0`, sanitized `440`-byte summary) using a minted project-scoped CI key.
+- **Docker Container Build & Boot (`--profile app`):** Built `backend/Dockerfile` (`44.5s`), booted `evalgate-backend-api` and `evalgate-backend-worker` to `(healthy)`, confirmed `/healthz` and `/readyz` HTTP `200`, Redis worker connection, and non-root `uid=10001(evalgate) gid=10001(evalgate)`.
+
+---
+
+## 5. Verification Commands
 
 ```bash
-# Backend lint, strict typecheck, and 44-case pytest suite (requires Postgres on 5433 & Redis on 6379)
+# Backend lint, strict typecheck (62 source files), migrations (4), and 58-test pytest suite
 cd backend
+alembic upgrade head
 .venv/bin/ruff check .
 .venv/bin/mypy app tests
 .venv/bin/pytest -v
