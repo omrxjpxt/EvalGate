@@ -2,9 +2,14 @@ import { isValidResourceId } from "./path-safety";
 import type {
   ContractType,
   CreateEvalRunPayload,
+  CreateProjectPayload,
+  CreateProjectResponse,
   EvalRun,
   GatePolicy,
   GoldenTestCase,
+  ProjectListResponse,
+  ProjectMeta,
+  ProvidersStatusResponse,
   RunDetailResponse,
   RunListResponse,
   TestCaseCategory,
@@ -178,4 +183,36 @@ export async function saveGatePolicyBff(
     body: JSON.stringify(policy),
   });
   return parseJsonOrThrow<GatePolicy>(res);
+}
+
+export async function fetchProjectsBff(): Promise<ProjectListResponse> {
+  const res = await fetch("/api/projects", { cache: "no-store" });
+  return parseJsonOrThrow<ProjectListResponse>(res);
+}
+
+export async function createProjectBff(
+  payload: CreateProjectPayload
+): Promise<CreateProjectResponse> {
+  const res = await fetch("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<CreateProjectResponse>(res);
+}
+
+export async function switchActiveProjectBff(
+  slug: string
+): Promise<{ activeProject: string; project: ProjectMeta }> {
+  const res = await fetch("/api/projects/active", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slug }),
+  });
+  return parseJsonOrThrow<{ activeProject: string; project: ProjectMeta }>(res);
+}
+
+export async function fetchProvidersStatusBff(): Promise<ProvidersStatusResponse> {
+  const res = await fetch("/api/providers/status", { cache: "no-store" });
+  return parseJsonOrThrow<ProvidersStatusResponse>(res);
 }

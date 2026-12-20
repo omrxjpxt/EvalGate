@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import {
   parseValidResourceIdParam,
   proxyBackendJson,
+  resolveActiveProjectSlug,
 } from "@/lib/bff/config";
 import { guardMutation, readBoundedRequestBody } from "@/lib/bff/guards";
 
@@ -22,9 +23,14 @@ export async function GET(
   const base = `/api/v1/suites/${encodeURIComponent(validated.value)}/cases`;
   const path = qs ? `${base}?${qs}` : base;
 
+  const projectSlug = resolveActiveProjectSlug({
+    queryProject: req.nextUrl.searchParams.get("project"),
+    cookieHeader: req.headers.get("cookie"),
+  });
   return proxyBackendJson(path, {
     method: "GET",
     requestId: req.headers.get("x-request-id"),
+    projectSlug,
   });
 }
 
@@ -46,6 +52,10 @@ export async function POST(
   const bodyResult = await readBoundedRequestBody(req, MAX_CASE_BODY_BYTES);
   if (!bodyResult.ok) return bodyResult.response;
 
+  const projectSlug = resolveActiveProjectSlug({
+    queryProject: req.nextUrl.searchParams.get("project"),
+    cookieHeader: req.headers.get("cookie"),
+  });
   return proxyBackendJson(
     `/api/v1/suites/${encodeURIComponent(validated.value)}/cases`,
     {
@@ -53,6 +63,7 @@ export async function POST(
       body: bodyResult.body,
       contentType: req.headers.get("content-type") ?? "application/json",
       requestId: req.headers.get("x-request-id"),
+      projectSlug,
     }
   );
 }

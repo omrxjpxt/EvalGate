@@ -74,6 +74,7 @@ class HttpEndpointProvider:
             pinned = await prepare_pinned_target(
                 target_url,
                 allow_insecure_http=settings.allow_insecure_target_http,
+                allow_local_targets=settings.allow_local_targets,
             )
         except SSRFValidationError as exc:
             raise ProviderError(f"SSRF check blocked targetUrl: {exc}") from exc
@@ -90,7 +91,9 @@ class HttpEndpointProvider:
             "Content-Type": "application/json",
             "User-Agent": "EvalGate-Runner/0.1",
         }
-        extensions = {"sni_hostname": pinned.hostname}
+        extensions: dict[str, Any] = {}
+        if pinned.pinned_connect_url.startswith("https://"):
+            extensions["sni_hostname"] = pinned.hostname
 
         start = time.monotonic()
         owns_client = self._client is None

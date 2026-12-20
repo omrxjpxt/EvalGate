@@ -1,7 +1,12 @@
+from __future__ import annotations
+
 import hashlib
 import hmac
 import os
+import re
 import secrets
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -12,6 +17,30 @@ from app.models.project import ApiKey, Project
 
 API_KEY_MIN_LENGTH = 24
 API_KEY_MAX_LENGTH = 256
+
+PROJECT_SCOPES: tuple[str, ...] = (
+    "runs:read",
+    "runs:write",
+    "suites:read",
+    "suites:write",
+    "policy:read",
+    "policy:write",
+)
+
+OPERATOR_SCOPES: tuple[str, ...] = (
+    "projects:read",
+    "projects:write",
+    *PROJECT_SCOPES,
+)
+
+PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def is_valid_project_slug(slug: str) -> bool:
+    """Validate owner/repo slug format and block path traversal sequences."""
+    if not isinstance(slug, str) or ".." in slug:
+        return False
+    return bool(PROJECT_SLUG_RE.match(slug))
 
 
 def compute_key_hash(key_salt: bytes, raw_key: str) -> str:
@@ -61,12 +90,23 @@ class AuthFailure(Exception):
         self.message = message
 
 
-async def authenticate_api_key(
+@dataclass(frozen=True)
+class AuthContext:
+    api_key: ApiKey
+    bound_project: Project | None
+
+    @property
+    def is_operator(self) -> bool:
+        return self.api_key.project_id is None
+
+
+async def authenticate_api_key_context(
     db: AsyncSession,
     raw_key: str,
     required_scope: str | None = None,
-) -> tuple[Project, ApiKey]:
-    """Verify salted SHA-256 key in constant time and enforce optional scope."""
+    allowed_scopes: Sequence[str] | None = None,
+) -> AuthContext:
+    """Verify salted SHA-256 key in constant time and enforce scope requirements."""
     key_prefix = parse_api_key_prefix(raw_key)
     if key_prefix is None:
         raise AuthFailure(401, "UNAUTHORIZED", "Invalid or missing API key.")
@@ -99,7 +139,33 @@ async def authenticate_api_key(
             "INSUFFICIENT_SCOPE",
             f"API key lacks required scope '{required_scope}'.",
         )
+    if allowed_scopes is not None and not any(scope in scopes for scope in allowed_scopes):
+        expected = ", ".join(allowed_scopes)
+        raise AuthFailure(
+            403,
+            "INSUFFICIENT_SCOPE",
+            f"API key lacks any required scope ({expected}).",
+        )
+
+    if matched.project_id is not None and matched.project is None:
+        raise AuthFailure(401, "UNAUTHORIZED", "API key is not bound to an active project.")
 
     matched.last_used_at = now
     await db.flush()
-    return matched.project, matched
+    return AuthContext(api_key=matched, bound_project=matched.project)
+
+
+async def authenticate_api_key(
+    db: AsyncSession,
+    raw_key: str,
+    required_scope: str | None = None,
+) -> tuple[Project, ApiKey]:
+    """Verify a project-scoped salted SHA-256 key and return `(project, api_key)`."""
+    ctx = await authenticate_api_key_context(db, raw_key, required_scope=required_scope)
+    if ctx.bound_project is None:
+        raise AuthFailure(
+            403,
+            "INSUFFICIENT_SCOPE",
+            "Expected a project-scoped API key.",
+        )
+    return ctx.bound_project, ctx.api_key

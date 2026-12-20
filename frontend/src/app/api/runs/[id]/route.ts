@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import {
   parseValidResourceIdParam,
   proxyBackendJson,
+  resolveActiveProjectSlug,
 } from "@/lib/bff/config";
 
 export const runtime = "nodejs";
@@ -19,8 +20,13 @@ export async function GET(
   const base = `/api/v1/runs/${encodeURIComponent(validated.value)}`;
   const path = qs ? `${base}?${qs}` : base;
 
+  const projectSlug = resolveActiveProjectSlug({
+    queryProject: req.nextUrl.searchParams.get("project"),
+    cookieHeader: req.headers.get("cookie"),
+  });
   return proxyBackendJson(path, {
     method: "GET",
     requestId: req.headers.get("x-request-id"),
+    projectSlug,
   });
 }

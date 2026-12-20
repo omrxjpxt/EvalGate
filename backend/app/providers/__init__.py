@@ -9,7 +9,7 @@ from app.providers.base import (
 from app.providers.gemini import GeminiProvider
 from app.providers.http_endpoint import HttpEndpointProvider
 from app.providers.mock_deterministic import MockDeterministicProvider
-from app.providers.openai_compat import OpenAICompatibleProvider
+from app.providers.openai_compatible import OpenAICompatibleProvider
 
 
 def get_provider(provider_name: str) -> ProviderAdapter:

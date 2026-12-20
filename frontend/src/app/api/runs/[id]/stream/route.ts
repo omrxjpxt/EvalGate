@@ -4,6 +4,7 @@ import {
   getBffConfig,
   parseValidResourceIdParam,
   redactSecrets,
+  resolveActiveProjectSlug,
   resolveSafeUpstreamUrl,
   sanitizeUpstreamContentType,
 } from "@/lib/bff/config";
@@ -44,9 +45,13 @@ export async function GET(
   const onAbort = () => controller.abort();
   req.signal.addEventListener("abort", onAbort, { once: true });
 
+  const projectSlug = resolveActiveProjectSlug({
+    queryProject: req.nextUrl.searchParams.get("project"),
+    cookieHeader: req.headers.get("cookie"),
+  });
   const upstreamHeaders = new Headers({
     Authorization: `Bearer ${config.apiKey}`,
-    "X-EvalGate-Project": config.projectSlug,
+    "X-EvalGate-Project": projectSlug,
     Accept: "text/event-stream",
   });
   const reqId = req.headers.get("x-request-id");

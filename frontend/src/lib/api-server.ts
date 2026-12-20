@@ -1,14 +1,19 @@
+import { cookies } from "next/headers";
 import {
+  ACTIVE_PROJECT_COOKIE,
   assertServerOnly,
   getBffConfig,
   redactSecrets,
+  resolveActiveProjectSlug,
   resolveSafeUpstreamUrl,
   sanitizeUpstreamContentType,
 } from "@/lib/bff/config";
 import { isValidResourceId } from "@/lib/path-safety";
 import type {
   GatePolicy,
+  ProjectListResponse,
   ProjectMeta,
+  ProvidersStatusResponse,
   RunDetailResponse,
   RunListResponse,
   SuiteVersionsResponse,
@@ -28,9 +33,25 @@ export class BackendFetchError extends Error {
   }
 }
 
+export async function getActiveServerProjectSlug(
+  queryProject?: string | null
+): Promise<string> {
+  let cookieVal: string | null = null;
+  try {
+    const store = await cookies();
+    cookieVal = store.get(ACTIVE_PROJECT_COOKIE)?.value ?? null;
+  } catch {
+    // Allow build-time rendering outside request context.
+  }
+  return resolveActiveProjectSlug({
+    queryProject,
+    cookieValue: cookieVal,
+  });
+}
+
 async function serverFetchJson<T>(
   path: string,
-  options?: { allow404?: boolean }
+  options?: { allow404?: boolean; projectSlug?: string }
 ): Promise<T | null> {
   assertServerOnly();
   const config = getBffConfig();
@@ -52,13 +73,16 @@ async function serverFetchJson<T>(
     );
   }
 
+  const activeSlug =
+    options?.projectSlug ?? (await getActiveServerProjectSlug());
+
   let res: Response;
   try {
     res = await fetch(targetUrl.toString(), {
       method: "GET",
       headers: {
         Authorization: `Bearer ${config.apiKey}`,
-        "X-EvalGate-Project": config.projectSlug,
+        "X-EvalGate-Project": activeSlug,
       },
       cache: "no-store",
       signal: AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS),
@@ -113,12 +137,27 @@ async function serverFetchJson<T>(
   return (await res.json()) as T;
 }
 
-export async function fetchProjectMeta(): Promise<ProjectMeta> {
-  const config = getBffConfig();
-  const encoded = encodeURIComponent(config.projectSlug);
-  return (await serverFetchJson<ProjectMeta>(
-    `/api/v1/projects/${encoded}`
-  )) as ProjectMeta;
+export async function fetchProjectsList(): Promise<ProjectListResponse> {
+  return (await serverFetchJson<ProjectListResponse>(
+    "/api/v1/projects"
+  )) as ProjectListResponse;
+}
+
+export async function fetchProvidersStatus(): Promise<ProvidersStatusResponse> {
+  return (await serverFetchJson<ProvidersStatusResponse>(
+    "/api/v1/providers/status"
+  )) as ProvidersStatusResponse;
+}
+
+export async function fetchProjectMeta(
+  projectSlug?: string
+): Promise<ProjectMeta> {
+  const activeSlug =
+    projectSlug ?? (await getActiveServerProjectSlug());
+  const encoded = encodeURIComponent(activeSlug);
+  return (await serverFetchJson<ProjectMeta>(`/api/v1/projects/${encoded}`, {
+    projectSlug: activeSlug,
+  })) as ProjectMeta;
 }
 
 export async function fetchRunsList(params?: {
@@ -126,6 +165,7 @@ export async function fetchRunsList(params?: {
   q?: string;
   limit?: number;
   cursor?: string;
+  projectSlug?: string;
 }): Promise<RunListResponse> {
   const qs = new URLSearchParams();
   if (params?.filter) qs.set("filter", params.filter);
@@ -134,13 +174,14 @@ export async function fetchRunsList(params?: {
   if (params?.cursor) qs.set("cursor", params.cursor);
   const query = qs.toString();
   return (await serverFetchJson<RunListResponse>(
-    query ? `/api/v1/runs?${query}` : "/api/v1/runs"
+    query ? `/api/v1/runs?${query}` : "/api/v1/runs",
+    { projectSlug: params?.projectSlug }
   )) as RunListResponse;
 }
 
 export async function fetchRunDetail(
   runId: string,
-  params?: { diffStatus?: string; schemaOnly?: boolean }
+  params?: { diffStatus?: string; schemaOnly?: boolean; projectSlug?: string }
 ): Promise<RunDetailResponse | null> {
   if (!isValidResourceId(runId)) {
     return null;
@@ -152,24 +193,28 @@ export async function fetchRunDetail(
   const base = `/api/v1/runs/${encodeURIComponent(runId)}`;
   return serverFetchJson<RunDetailResponse>(query ? `${base}?${query}` : base, {
     allow404: true,
+    projectSlug: params?.projectSlug,
   });
 }
 
 export async function fetchSuiteVersions(
-  suiteSlug?: string
+  suiteSlug?: string,
+  projectSlug?: string
 ): Promise<SuiteVersionsResponse> {
   const slug = suiteSlug || getBffConfig().suiteSlug;
   if (!isValidResourceId(slug)) {
     throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
   }
   return (await serverFetchJson<SuiteVersionsResponse>(
-    `/api/v1/suites/${encodeURIComponent(slug)}/versions`
+    `/api/v1/suites/${encodeURIComponent(slug)}/versions`,
+    { projectSlug }
   )) as SuiteVersionsResponse;
 }
 
 export async function fetchSuiteCases(
   suiteSlug?: string,
-  version?: string
+  version?: string,
+  projectSlug?: string
 ): Promise<TestCaseListResponse> {
   const slug = suiteSlug || getBffConfig().suiteSlug;
   if (!isValidResourceId(slug)) {
@@ -181,12 +226,17 @@ export async function fetchSuiteCases(
   return (await serverFetchJson<TestCaseListResponse>(
     query
       ? `/api/v1/suites/${encodeURIComponent(slug)}/cases?${query}`
-      : `/api/v1/suites/${encodeURIComponent(slug)}/cases`
+      : `/api/v1/suites/${encodeURIComponent(slug)}/cases`,
+    { projectSlug }
   )) as TestCaseListResponse;
 }
 
-export async function fetchGatePolicy(): Promise<GatePolicy> {
-  return (await serverFetchJson<GatePolicy>("/api/v1/policies")) as GatePolicy;
+export async function fetchGatePolicy(
+  projectSlug?: string
+): Promise<GatePolicy> {
+  return (await serverFetchJson<GatePolicy>("/api/v1/policies", {
+    projectSlug,
+  })) as GatePolicy;
 }
 
 export function getFrontendBaseUrl(): string {

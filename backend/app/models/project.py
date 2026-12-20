@@ -41,6 +41,7 @@ class Project(Base):
     slug: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     org: Mapped[str] = mapped_column(String(80), nullable=False)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     default_branch: Mapped[str] = mapped_column(String(120), nullable=False, default="main")
     active_suite_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -93,8 +94,8 @@ class ApiKey(Base):
         default=uuid.uuid4,
         server_default=text("gen_random_uuid()"),
     )
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     key_prefix: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -119,7 +120,7 @@ class ApiKey(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    project: Mapped[Project] = relationship(back_populates="api_keys")
+    project: Mapped[Project | None] = relationship(back_populates="api_keys")
 
 
 class GatePolicy(Base):

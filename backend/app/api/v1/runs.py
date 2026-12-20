@@ -23,6 +23,8 @@ from app.db.session import get_db
 from app.models.eval import EvalResult, EvalRun
 from app.models.project import GatePolicy, Project
 from app.models.suite import DatasetVersion, Suite, TestCase
+from app.providers.gemini import _SAFE_GEMINI_MODEL_RE
+from app.providers.openai_compatible import build_chat_completions_url
 from app.schemas.run import (
     CaseOutcomeTickDTO,
     CreateEvalRunRequest,
@@ -418,7 +420,25 @@ async def trigger_eval_run(
             provider_name = "gemini"
 
     target_url = payload.target_url.strip() if payload.target_url else None
-    if provider_name == "http-endpoint":
+    if provider_name == "gemini":
+        if not settings.gemini_api_key.get_secret_value().strip():
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "GEMINI_API_KEY is not configured on the backend server.",
+            )
+        if not _SAFE_GEMINI_MODEL_RE.match(payload.model) or ".." in payload.model:
+            raise APIError(422, "VALIDATION_ERROR", "Invalid Gemini model identifier.")
+        if target_url is not None:
+            try:
+                await prepare_pinned_target(
+                    target_url,
+                    allow_insecure_http=settings.allow_insecure_target_http,
+                    allow_local_targets=settings.allow_local_targets,
+                )
+            except SSRFValidationError as exc:
+                raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
+    elif provider_name == "http-endpoint":
         if not target_url:
             raise APIError(
                 422,
@@ -429,14 +449,58 @@ async def trigger_eval_run(
             await prepare_pinned_target(
                 target_url,
                 allow_insecure_http=settings.allow_insecure_target_http,
+                allow_local_targets=settings.allow_local_targets,
             )
         except SSRFValidationError as exc:
             raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
+    elif provider_name == "openai-compatible":
+        if not payload.model.strip():
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "model is required when provider is 'openai-compatible'.",
+            )
+        effective_base = (target_url or settings.effective_openai_base_url).strip()
+        if not effective_base:
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "OPENAI_COMPATIBLE_BASE_URL or targetUrl is required for 'openai-compatible'.",
+            )
+        if not target_url and not settings.openai_compatible_configured:
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "OPENAI_COMPATIBLE_BASE_URL or OPENAI_API_KEY is not configured "
+                "on the backend server.",
+            )
+        completions_url = build_chat_completions_url(effective_base)
+        try:
+            pinned = await prepare_pinned_target(
+                completions_url,
+                allow_insecure_http=settings.allow_insecure_target_http,
+                allow_local_targets=settings.allow_local_targets,
+            )
+        except SSRFValidationError as exc:
+            raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
+        if (
+            not settings.effective_openai_api_key
+            and not pinned.is_loopback
+            and pinned.hostname.lower() == "api.openai.com"
+        ):
+            raise APIError(
+                422,
+                "VALIDATION_ERROR",
+                "OPENAI_API_KEY (or OPENAI_COMPATIBLE_API_KEY) is not configured "
+                "on the backend server.",
+            )
+        target_url = effective_base.rstrip("/")
     elif target_url is not None:
         try:
             await prepare_pinned_target(
                 target_url,
                 allow_insecure_http=settings.allow_insecure_target_http,
+                allow_local_targets=settings.allow_local_targets,
             )
         except SSRFValidationError as exc:
             raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
@@ -444,6 +508,13 @@ async def trigger_eval_run(
     _suite, dv = await _resolve_suite_and_version(
         db, project, payload.suite_name, payload.suite_version
     )
+    if dv.case_count <= 0:
+        raise APIError(
+            422,
+            "VALIDATION_ERROR",
+            f"Suite version '{dv.version}' has no test cases yet. "
+            "Add at least one test case before running an evaluation.",
+        )
 
     existing_active = (
         await db.execute(

@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any
+from urllib.parse import unquote
 
 import redis.asyncio as aioredis
 from arq import create_pool
 from arq.connections import RedisSettings
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import APIError
 from app.core.config import get_settings
-from app.core.security import AuthFailure, authenticate_api_key
+from app.core.security import (
+    AuthContext,
+    AuthFailure,
+    authenticate_api_key_context,
+    is_valid_project_slug,
+)
 from app.db.session import get_db
 from app.models.project import Project
 
@@ -27,24 +34,77 @@ def _extract_raw_token(authorization: str | None, x_api_key: str | None) -> str 
     return None
 
 
-def require_project(
+def require_auth(
     required_scope: str | None = None,
-) -> Callable[..., Coroutine[Any, Any, Project]]:
-    """Dependency enforcing salted SHA-256 API key authentication and scope."""
+    allowed_scopes: Sequence[str] | None = None,
+) -> Callable[..., Coroutine[Any, Any, AuthContext]]:
+    """Dependency authenticating either a project-scoped or operator API key."""
 
     async def _dependency(
         db: AsyncSession = Depends(get_db),
         authorization: str | None = Header(default=None),
         x_api_key: str | None = Header(default=None),
-    ) -> Project:
+    ) -> AuthContext:
         raw_token = _extract_raw_token(authorization, x_api_key)
         if raw_token is None:
             raise APIError(401, "UNAUTHORIZED", "Missing Bearer or X-API-Key header.")
         try:
-            project, _key = await authenticate_api_key(db, raw_token, required_scope=required_scope)
-            return project
+            return await authenticate_api_key_context(
+                db,
+                raw_token,
+                required_scope=required_scope,
+                allowed_scopes=allowed_scopes,
+            )
         except AuthFailure as exc:
             raise APIError(exc.status_code, exc.code, exc.message) from exc
+
+    return _dependency
+
+
+async def resolve_authorized_project(
+    db: AsyncSession,
+    ctx: AuthContext,
+    requested_slug: str | None,
+) -> Project:
+    """Resolve the active project enforcing 404 anti-enumeration for project-scoped keys."""
+    cleaned = unquote(requested_slug).strip().strip("/") if requested_slug else None
+    if cleaned is not None and not cleaned:
+        cleaned = None
+
+    if cleaned is not None and not is_valid_project_slug(cleaned):
+        raise APIError(404, "PROJECT_NOT_FOUND", "Requested project was not found.")
+
+    if not ctx.is_operator:
+        assert ctx.bound_project is not None
+        if cleaned is not None and cleaned != ctx.bound_project.slug:
+            raise APIError(404, "PROJECT_NOT_FOUND", f"Project '{cleaned}' was not found.")
+        return ctx.bound_project
+
+    target_slug = cleaned or get_settings().default_project_slug
+    project = (
+        await db.execute(select(Project).where(Project.slug == target_slug))
+    ).scalar_one_or_none()
+    if project is None:
+        raise APIError(404, "PROJECT_NOT_FOUND", f"Project '{target_slug}' was not found.")
+    return project
+
+
+def require_project(
+    required_scope: str | None = None,
+) -> Callable[..., Coroutine[Any, Any, Project]]:
+    """Dependency enforcing salted SHA-256 API key auth, scope, and project selection."""
+    auth_dep = require_auth(required_scope=required_scope)
+
+    async def _dependency(
+        ctx: AuthContext = Depends(auth_dep),
+        db: AsyncSession = Depends(get_db),
+        project_query: str | None = Query(default=None, alias="project", max_length=200),
+        x_evalgate_project: str | None = Header(
+            default=None, alias="X-EvalGate-Project", max_length=200
+        ),
+    ) -> Project:
+        requested = project_query or x_evalgate_project
+        return await resolve_authorized_project(db, ctx, requested)
 
     return _dependency
 

@@ -186,6 +186,59 @@ export interface ProjectMeta {
   baselineSha: string | null;
 }
 
+export interface ProjectSummary {
+  slug: string;
+  org: string;
+  name: string;
+  defaultBranch: string;
+  defaultSuiteSlug: string;
+  suiteVersion: string;
+  baselineSha: string | null;
+  runCount: number;
+}
+
+export interface ProjectListResponse {
+  items: ProjectSummary[];
+  total: number;
+  isOperator: boolean;
+}
+
+export interface CreateProjectPayload {
+  slug: string;
+  name: string;
+  defaultBranch: string;
+  defaultSuiteSlug?: string | null;
+}
+
+export interface CreateProjectResponse {
+  project: ProjectSummary;
+  apiKey: string;
+  apiKeyPrefix: string;
+}
+
+export type ProviderId =
+  | "http-endpoint"
+  | "openai-compatible"
+  | "gemini"
+  | "mock-deterministic";
+
+export interface ProviderStatusItem {
+  id: ProviderId;
+  label: string;
+  configured: boolean;
+  simulated: boolean;
+  allowLocalTargets: boolean;
+  missingEnvHint: string | null;
+  defaultBaseUrl: string | null;
+  defaultModel: string | null;
+  supportedModels: string[];
+}
+
+export interface ProvidersStatusResponse {
+  providers: ProviderStatusItem[];
+  allowLocalTargets: boolean;
+}
+
 export interface CreateEvalRunPayload {
   branch: string;
   commitSha: string;

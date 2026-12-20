@@ -4,14 +4,19 @@ import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 import {
   fetchProjectMeta,
+  fetchProjectsList,
+  fetchProvidersStatus,
   fetchRunsList,
   fetchSuiteCases,
+  getActiveServerProjectSlug,
 } from "@/lib/api-server";
 import { FALLBACK_PROJECT_META } from "@/lib/schema-templates";
 import type {
   EvalRun,
   GoldenTestCase,
   ProjectMeta,
+  ProjectSummary,
+  ProvidersStatusResponse,
   RunFilterCounts,
 } from "@/lib/types";
 
@@ -41,20 +46,43 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   let projectMeta: ProjectMeta = FALLBACK_PROJECT_META;
+  let projects: ProjectSummary[] = [];
+  let isOperator = false;
   let initialRuns: EvalRun[] = [];
   let initialCounts: RunFilterCounts | null = null;
   let initialCases: GoldenTestCase[] = [];
+  let initialProvidersStatus: ProvidersStatusResponse | null = null;
 
   try {
-    const [meta, runsRes, casesRes] = await Promise.all([
-      fetchProjectMeta(),
-      fetchRunsList({ limit: 50 }),
-      fetchSuiteCases(),
+    const activeSlug = await getActiveServerProjectSlug();
+    const [metaRes, projectsRes, providersRes] = await Promise.allSettled([
+      fetchProjectMeta(activeSlug),
+      fetchProjectsList(),
+      fetchProvidersStatus(),
     ]);
-    projectMeta = meta;
-    initialRuns = runsRes.items;
-    initialCounts = runsRes.counts;
-    initialCases = casesRes.items;
+
+    if (metaRes.status === "fulfilled") {
+      projectMeta = metaRes.value;
+    }
+    if (projectsRes.status === "fulfilled") {
+      projects = projectsRes.value.items;
+      isOperator = projectsRes.value.isOperator;
+    }
+    if (providersRes.status === "fulfilled") {
+      initialProvidersStatus = providersRes.value;
+    }
+
+    const [runsRes, casesRes] = await Promise.allSettled([
+      fetchRunsList({ limit: 50, projectSlug: activeSlug }),
+      fetchSuiteCases(projectMeta.suiteName, undefined, activeSlug),
+    ]);
+    if (runsRes.status === "fulfilled") {
+      initialRuns = runsRes.value.items;
+      initialCounts = runsRes.value.counts;
+    }
+    if (casesRes.status === "fulfilled") {
+      initialCases = casesRes.value.items;
+    }
   } catch {
     // Allow build-time rendering (/_not-found) cleanly when backend is offline.
   }
@@ -64,9 +92,12 @@ export default async function RootLayout({
       <body className="antialiased">
         <AppShell
           projectMeta={projectMeta}
+          initialProjects={projects}
+          isOperator={isOperator}
           initialRuns={initialRuns}
           initialCounts={initialCounts}
           initialCases={initialCases}
+          initialProvidersStatus={initialProvidersStatus}
         >
           {children}
         </AppShell>

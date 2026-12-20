@@ -3,22 +3,41 @@ import { RunsExplorer } from "@/components/RunsExplorer";
 import {
   BackendFetchError,
   fetchGatePolicy,
+  fetchProjectMeta,
   fetchRunsList,
+  fetchSuiteCases,
+  getActiveServerProjectSlug,
 } from "@/lib/api-server";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ project?: string }>;
+}) {
+  const { project: queryProject } = await searchParams;
   try {
-    const [runsRes, policy] = await Promise.all([
-      fetchRunsList({ limit: 50 }),
-      fetchGatePolicy(),
+    const activeSlug = await getActiveServerProjectSlug(queryProject);
+    const [meta, runsRes, policy] = await Promise.all([
+      fetchProjectMeta(activeSlug),
+      fetchRunsList({ limit: 50, projectSlug: activeSlug }),
+      fetchGatePolicy(activeSlug),
     ]);
+    const casesRes = await fetchSuiteCases(
+      meta.suiteName,
+      undefined,
+      activeSlug
+    ).catch(() => ({ items: [] }));
+
     return (
       <RunsExplorer
         runs={runsRes.items}
         initialCounts={runsRes.counts}
         gatePolicy={policy}
+        projectSlug={meta.fullName}
+        defaultBranch={meta.defaultBranch}
+        caseCount={casesRes.items.length}
       />
     );
   } catch (err) {

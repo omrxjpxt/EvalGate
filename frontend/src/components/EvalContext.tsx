@@ -19,13 +19,16 @@ import { isValidResourceId } from "@/lib/path-safety";
 import type {
   CaseOutcomeTick,
   EvalRun,
+  ProviderId,
   RunFilterCounts,
 } from "@/lib/types";
 
 interface LaunchEvalParams {
   branch: string;
+  provider: ProviderId;
   model: string;
   chunking: string;
+  targetUrl?: string | null;
 }
 
 type LaunchEvalResult =
@@ -222,12 +225,13 @@ export function EvalProvider({
   const launchEvalRun = useCallback(
     async ({
       branch,
+      provider,
       model,
       chunking,
+      targetUrl,
     }: LaunchEvalParams): Promise<LaunchEvalResult> => {
       try {
-        const provider =
-          model === "mock-deterministic" ? "mock-deterministic" : "gemini";
+        const cleanTarget = targetUrl?.trim() ? targetUrl.trim() : null;
         const { run } = await createEvalRunBff({
           branch,
           commitSha: makeShortSha(),
@@ -240,6 +244,7 @@ export function EvalProvider({
           provider,
           model,
           chunking,
+          targetUrl: cleanTarget,
         });
 
         const preparedRun: EvalRun = {

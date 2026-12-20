@@ -49,6 +49,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-evalgate}:${POSTGRES_PASSWORD:-evalgate}@postgres:5432/${POSTGRES_DB:-evalgate}
       REDIS_URL: redis://redis:6379/0
       CORS_ALLOW_ORIGINS: '${CORS_ALLOW_ORIGINS:-["http://localhost:3000"]}'
@@ -59,8 +60,12 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
+      OPENAI_COMPATIBLE_BASE_URL: ${OPENAI_COMPATIBLE_BASE_URL:-}
+      OPENAI_COMPATIBLE_DEFAULT_MODEL: ${OPENAI_COMPATIBLE_DEFAULT_MODEL:-gpt-4o-mini}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       ALLOW_INSECURE_TARGET_HTTP: ${ALLOW_INSECURE_TARGET_HTTP:-false}
+      EVALGATE_ALLOW_LOCAL_TARGETS: ${EVALGATE_ALLOW_LOCAL_TARGETS:-false}
       CASE_CONCURRENCY: ${CASE_CONCURRENCY:-5}
       DEFAULT_PROJECT_SLUG: ${DEFAULT_PROJECT_SLUG:-acme/codebase-ai}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -84,6 +89,7 @@ services:
       - no-new-privileges:true
     command: ["arq", "app.worker.settings.WorkerSettings"]
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-evalgate}:${POSTGRES_PASSWORD:-evalgate}@postgres:5432/${POSTGRES_DB:-evalgate}
       REDIS_URL: redis://redis:6379/0
       CORS_ALLOW_ORIGINS: '${CORS_ALLOW_ORIGINS:-["http://localhost:3000"]}'
@@ -94,8 +100,12 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
+      OPENAI_COMPATIBLE_BASE_URL: ${OPENAI_COMPATIBLE_BASE_URL:-}
+      OPENAI_COMPATIBLE_DEFAULT_MODEL: ${OPENAI_COMPATIBLE_DEFAULT_MODEL:-gpt-4o-mini}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       ALLOW_INSECURE_TARGET_HTTP: ${ALLOW_INSECURE_TARGET_HTTP:-false}
+      EVALGATE_ALLOW_LOCAL_TARGETS: ${EVALGATE_ALLOW_LOCAL_TARGETS:-false}
       CASE_CONCURRENCY: ${CASE_CONCURRENCY:-5}
       DEFAULT_PROJECT_SLUG: ${DEFAULT_PROJECT_SLUG:-acme/codebase-ai}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

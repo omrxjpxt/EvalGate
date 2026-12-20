@@ -12,7 +12,12 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import compute_key_hash, generate_api_key
+from app.core.security import (
+    OPERATOR_SCOPES,
+    PROJECT_SCOPES,
+    compute_key_hash,
+    generate_api_key,
+)
 from app.db.seed_data import (
     DEFAULT_GATE_POLICY_DATA,
     GOLDEN_TEST_CASES_DATA,
@@ -252,10 +257,12 @@ async def seed_database(
     *,
     raw_api_key: str | None = None,
     issue_new_key: bool = False,
+    issue_operator_key: bool = False,
 ) -> str | None:
     """Idempotently populate acme/codebase-ai project, versions, policy, runs, and results.
 
-    Returns a newly minted raw key only when generated via `raw_api_key` or `issue_new_key=True`.
+    Returns a newly minted raw key only when generated via `raw_api_key`, `issue_new_key=True`,
+    or `issue_operator_key=True`.
     """
     project = (
         await session.execute(select(Project).where(Project.slug == "acme/codebase-ai"))
@@ -475,7 +482,22 @@ async def seed_database(
     env_override = os.environ.get("EVALGATE_API_KEY", "").strip()
     effective_raw = raw_api_key or (env_override if env_override.startswith("eg_live_") else None)
 
-    if existing_key is None or issue_new_key or effective_raw is not None:
+    if issue_operator_key:
+        raw_op, op_prefix, op_salt, op_digest = generate_api_key()
+        session.add(
+            ApiKey(
+                project_id=None,
+                name="Local Dev Operator Key",
+                key_prefix=op_prefix,
+                key_salt=op_salt,
+                key_hash=op_digest,
+                scopes=list(OPERATOR_SCOPES),
+            )
+        )
+        await session.flush()
+        logger.info("seeded_operator_api_key", key_prefix=op_prefix)
+        issued_key = raw_op
+    elif existing_key is None or issue_new_key or effective_raw is not None:
         if effective_raw is not None:
             raw_k, prefix, salt, digest = generate_api_key(effective_raw)
 
@@ -504,6 +526,7 @@ async def seed_database(
                         key_prefix=prefix,
                         key_salt=salt,
                         key_hash=digest,
+                        scopes=list(PROJECT_SCOPES),
                     )
                 )
                 await session.flush()
@@ -519,6 +542,7 @@ async def seed_database(
                     key_prefix=prefix,
                     key_salt=salt,
                     key_hash=digest,
+                    scopes=list(PROJECT_SCOPES),
                 )
             )
             await session.flush()
@@ -530,12 +554,17 @@ async def seed_database(
     return issued_key
 
 
-async def _main(issue_key: bool) -> None:
+async def _main(issue_key: bool, project_key: bool) -> None:
     async with AsyncSessionLocal() as session:
-        issued = await seed_database(session, issue_new_key=issue_key)
+        issued = await seed_database(
+            session,
+            issue_new_key=project_key,
+            issue_operator_key=issue_key and not project_key,
+        )
     print("Seeded EvalGate database (acme/codebase-ai, v2.2/v2.3/v2.4, gate_policy, 10 runs).")
     if issued:
-        print(f"Issued dev API key (store in .env as EVALGATE_API_KEY): {issued}")
+        kind = "project-scoped CI" if project_key else "operator/workspace"
+        print(f"Issued {kind} API key (store in frontend/.env.local as EVALGATE_API_KEY): {issued}")
 
 
 if __name__ == "__main__":
@@ -543,7 +572,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--issue-key",
         action="store_true",
-        help="Mint and print a fresh eg_live_ dev API key to stdout.",
+        help="Mint and print a fresh eg_live_ operator/workspace API key to stdout.",
+    )
+    parser.add_argument(
+        "--project-key",
+        action="store_true",
+        help="With --issue-key, mint a single-project CI key bound to acme/codebase-ai.",
     )
     args = parser.parse_args()
-    asyncio.run(_main(issue_key=args.issue_key))
+    asyncio.run(_main(issue_key=args.issue_key, project_key=args.project_key))

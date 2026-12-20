@@ -15,21 +15,20 @@ export function isValidResourceId(value: string): boolean {
   return RESOURCE_ID_RE.test(value);
 }
 
+const PROJECT_SLUG_RE =
+  /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,63}$/;
+
 /**
- * Validates project slugs such as "acme/codebase-ai" (1 or 2 safe segments).
+ * Validates project slugs such as "acme/codebase-ai" (strict owner/repo format).
  */
 export function isValidProjectSlug(value: string): boolean {
-  if (typeof value !== "string" || value.length === 0 || value.length > 200) {
+  if (typeof value !== "string" || value.length < 3 || value.length > 129) {
     return false;
   }
   if (value.includes("..")) {
     return false;
   }
-  const parts = value.split("/");
-  if (parts.length < 1 || parts.length > 2) {
-    return false;
-  }
-  return parts.every((part) => isValidResourceId(part));
+  return PROJECT_SLUG_RE.test(value);
 }
 
 /**

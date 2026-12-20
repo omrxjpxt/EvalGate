@@ -16,7 +16,71 @@ export interface BffConfig {
   redisUrl: string;
 }
 
+export const ACTIVE_PROJECT_COOKIE = "evalgate_project";
+
 const UPSTREAM_TIMEOUT_MS = 15_000;
+
+function parseCookieValueSimple(
+  cookieHeader: string | null | undefined,
+  name: string
+): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    if (trimmed.slice(0, eqIdx).trim() === name) {
+      const rawVal = trimmed.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveActiveProjectSlug(opts?: {
+  queryProject?: string | null;
+  cookieHeader?: string | null;
+  cookieValue?: string | null;
+}): string {
+  const config = getBffConfig();
+  const q = opts?.queryProject?.trim();
+  if (q && isValidProjectSlug(q)) {
+    return q;
+  }
+  const cVal =
+    opts?.cookieValue?.trim() ??
+    parseCookieValueSimple(opts?.cookieHeader, ACTIVE_PROJECT_COOKIE)?.trim();
+  if (cVal && isValidProjectSlug(cVal)) {
+    return cVal;
+  }
+  return config.projectSlug;
+}
+
+export function buildActiveProjectCookieOptions(maxAge = 60 * 60 * 24 * 30): {
+  name: string;
+  httpOnly: true;
+  sameSite: "lax";
+  secure: boolean;
+  path: string;
+  maxAge: number;
+} {
+  const config = getBffConfig();
+  const isProdOrHttps =
+    process.env.NODE_ENV === "production" ||
+    config.frontendBaseUrl.startsWith("https://");
+  return {
+    name: ACTIVE_PROJECT_COOKIE,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isProdOrHttps,
+    path: "/",
+    maxAge,
+  };
+}
 
 const ALLOWED_UPSTREAM_CONTENT_TYPES = new Set([
   "application/json",
@@ -210,6 +274,7 @@ export async function proxyBackendJson(
     body?: string;
     contentType?: string;
     requestId?: string | null;
+    projectSlug?: string;
   } = {}
 ): Promise<NextResponse> {
   const config = getBffConfig();
@@ -231,9 +296,14 @@ export async function proxyBackendJson(
     );
   }
 
+  const effectiveProject =
+    init.projectSlug && isValidProjectSlug(init.projectSlug)
+      ? init.projectSlug
+      : config.projectSlug;
+
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${config.apiKey}`);
-  headers.set("X-EvalGate-Project", config.projectSlug);
+  headers.set("X-EvalGate-Project", effectiveProject);
   if (init.contentType) {
     headers.set("Content-Type", init.contentType);
   } else if (init.body !== undefined) {

@@ -3,18 +3,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import {
+  ApiClientError,
+  fetchProjectsBff,
+  fetchProvidersStatusBff,
+  switchActiveProjectBff,
+} from "@/lib/api-client";
 import { buildRunHref, buildSuiteCaseHref } from "@/lib/path-safety";
 import type {
   CaseDiffStatus,
+  CreateProjectResponse,
   EvalRun,
   GoldenTestCase,
   ProjectMeta,
+  ProjectSummary,
+  ProviderId,
+  ProvidersStatusResponse,
+  ProviderStatusItem,
   RunFilterCounts,
   RunVerdict,
 } from "@/lib/types";
-import { ChevronRightIcon, SearchIcon, XIcon } from "./icons";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from "./icons";
 import { StatusPill } from "./StatusPill";
 import { MonochromeSelect } from "./MonochromeSelect";
+import { NewProjectModal } from "./NewProjectModal";
 import { EvalProvider, useEvalContext } from "./EvalContext";
 
 const NAV_ITEMS = [
@@ -40,6 +59,58 @@ const NAV_ITEMS = [
   },
 ];
 
+const FALLBACK_PROVIDERS: ProviderStatusItem[] = [
+  {
+    id: "http-endpoint",
+    label: "HTTP Endpoint",
+    configured: true,
+    simulated: false,
+    allowLocalTargets: false,
+    missingEnvHint: null,
+    defaultBaseUrl: null,
+    defaultModel: "http-target",
+    supportedModels: [],
+  },
+  {
+    id: "openai-compatible",
+    label: "OpenAI-Compatible",
+    configured: false,
+    simulated: false,
+    allowLocalTargets: false,
+    missingEnvHint:
+      "Set OPENAI_COMPATIBLE_BASE_URL or OPENAI_API_KEY in backend .env.",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    supportedModels: ["gpt-4o-mini", "gpt-4o"],
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    configured: false,
+    simulated: false,
+    allowLocalTargets: false,
+    missingEnvHint: "Set GEMINI_API_KEY in backend .env.",
+    defaultBaseUrl: null,
+    defaultModel: "gemini-2.0-flash",
+    supportedModels: [
+      "gemini-2.0-flash",
+      "gemini-1.5-pro",
+      "gemini-2.0-pro-exp",
+    ],
+  },
+  {
+    id: "mock-deterministic",
+    label: "Demo (Mock)",
+    configured: true,
+    simulated: true,
+    allowLocalTargets: false,
+    missingEnvHint: null,
+    defaultBaseUrl: null,
+    defaultModel: "mock-deterministic",
+    supportedModels: ["mock-deterministic"],
+  },
+];
+
 interface PaletteItem {
   id: string;
   section: "Views" | "Evaluation Runs" | "Golden Suite Cases";
@@ -52,17 +123,32 @@ interface PaletteItem {
 
 function AppShellInner({
   projectMeta,
+  initialProjects,
+  isOperator: initialIsOperator,
   suiteCases,
+  initialProvidersStatus,
   children,
 }: {
   projectMeta: ProjectMeta;
+  initialProjects: ProjectSummary[];
+  isOperator: boolean;
   suiteCases: GoldenTestCase[];
+  initialProvidersStatus: ProvidersStatusResponse | null;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const evalCtx = useEvalContext();
   const runs = useMemo(() => evalCtx?.runs ?? [], [evalCtx?.runs]);
+
+  const [projects, setProjects] = useState<ProjectSummary[]>(initialProjects);
+  const [isOperator, setIsOperator] = useState(initialIsOperator);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -71,23 +157,165 @@ function AppShellInner({
   const paletteListRef = useRef<HTMLDivElement | null>(null);
   const paletteNavSourceRef = useRef<"keyboard" | "mouse">("keyboard");
 
+  const [providersStatus, setProvidersStatus] =
+    useState<ProvidersStatusResponse | null>(initialProvidersStatus);
   const [runModalOpen, setRunModalOpen] = useState(false);
-  const [evalBranch, setEvalBranch] = useState("canary/gemini-2-pro");
-  const [evalModel, setEvalModel] = useState("gemini-2.0-pro-exp");
-  const [evalChunking, setEvalChunking] = useState("ast-treesitter");
+  const [evalProvider, setEvalProvider] = useState<ProviderId>("mock-deterministic");
+  const [evalBranch, setEvalBranch] = useState(projectMeta.defaultBranch || "main");
+  const [evalModel, setEvalModel] = useState("mock-deterministic");
+  const [evalBaseUrl, setEvalBaseUrl] = useState("https://api.openai.com/v1");
+  const [evalTargetUrl, setEvalTargetUrl] = useState("");
+  const [evalChunking, setEvalChunking] = useState("regex-512");
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProjects(initialProjects);
+  }, [initialProjects]);
+
+  useEffect(() => {
+    setIsOperator(initialIsOperator);
+  }, [initialIsOperator]);
+
+  useEffect(() => {
+    setEvalBranch(projectMeta.defaultBranch || "main");
+  }, [projectMeta.defaultBranch, projectMeta.fullName]);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (
+        switcherRef.current &&
+        !switcherRef.current.contains(e.target as Node)
+      ) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSwitcherOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [switcherOpen]);
+
+  const providerItems = useMemo(
+    () => providersStatus?.providers ?? FALLBACK_PROVIDERS,
+    [providersStatus]
+  );
+
+  const allowLocalTargets = providersStatus?.allowLocalTargets ?? false;
+
+  const activeProviderMeta = useMemo(
+    () =>
+      providerItems.find((p) => p.id === evalProvider) ?? providerItems[0],
+    [evalProvider, providerItems]
+  );
+
+  const applyProviderDefaults = useCallback(
+    (nextId: ProviderId, items: ProviderStatusItem[]) => {
+      const meta = items.find((p) => p.id === nextId);
+      setEvalProvider(nextId);
+      setLaunchError(null);
+      if (nextId === "mock-deterministic") {
+        setEvalModel("mock-deterministic");
+      } else if (nextId === "gemini") {
+        setEvalModel(meta?.defaultModel ?? "gemini-2.0-flash");
+      } else if (nextId === "openai-compatible") {
+        setEvalModel(meta?.defaultModel ?? "gpt-4o-mini");
+        if (meta?.defaultBaseUrl) {
+          setEvalBaseUrl(meta.defaultBaseUrl);
+        }
+      } else if (nextId === "http-endpoint") {
+        setEvalModel(meta?.defaultModel ?? "http-target");
+      }
+    },
+    []
+  );
+
+  const openRunModal = useCallback(() => {
+    setPaletteOpen(false);
+    setSwitcherOpen(false);
+    setLaunchError(null);
+    setRunModalOpen(true);
+
+    void fetchProvidersStatusBff()
+      .then((res) => {
+        setProvidersStatus(res);
+        const openai = res.providers.find((p) => p.id === "openai-compatible");
+        if (openai?.defaultBaseUrl) {
+          setEvalBaseUrl((prev) =>
+            prev && prev !== "https://api.openai.com/v1"
+              ? prev
+              : openai.defaultBaseUrl ?? prev
+          );
+        }
+      })
+      .catch(() => {
+        // Keep previously loaded provider readiness state.
+      });
+  }, []);
+
+  const openSwitcher = () => {
+    setSwitchError(null);
+    setSwitcherOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        void fetchProjectsBff()
+          .then((res) => {
+            setProjects(res.items);
+            setIsOperator(res.isOperator);
+          })
+          .catch(() => {
+            // Keep hydrated project list on transient refresh failure.
+          });
+      }
+      return next;
+    });
+  };
+
+  const handleSwitchProject = async (slug: string) => {
+    if (switchingSlug || slug === projectMeta.fullName) {
+      setSwitcherOpen(false);
+      return;
+    }
+    setSwitchingSlug(slug);
+    setSwitchError(null);
+    try {
+      await switchActiveProjectBff(slug);
+      setSwitcherOpen(false);
+      router.push("/");
+      router.refresh();
+    } catch (err) {
+      setSwitchError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Failed to switch project."
+      );
+    } finally {
+      setSwitchingSlug(null);
+    }
+  };
+
+  const handleProjectCreated = (result: CreateProjectResponse) => {
+    setNewProjectOpen(false);
+    setProjects((prev) => [
+      ...prev.filter((p) => p.slug !== result.project.slug),
+      result.project,
+    ]);
+    router.push("/");
+    router.refresh();
+  };
 
   const inspectRunId = useMemo(() => {
     const failed = runs.find((r) => r.verdict === "FAIL");
     return failed?.id ?? runs[0]?.id ?? null;
   }, [runs]);
-
-  const openRunModal = useCallback(() => {
-    setPaletteOpen(false);
-    setLaunchError(null);
-    setRunModalOpen(true);
-  }, []);
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -96,6 +324,8 @@ function AppShellInner({
         setPaletteOpen((prev) => {
           if (!prev) {
             setRunModalOpen(false);
+            setNewProjectOpen(false);
+            setSwitcherOpen(false);
             setPaletteQuery("");
             setPaletteIdx(0);
           }
@@ -184,12 +414,10 @@ function AppShellInner({
         id: "action-run-eval",
         section: "Views",
         title: "Run eval…",
-        subtitle: "Trigger a suite sweep against a branch & model",
+        subtitle: "Trigger a suite sweep against a branch & provider",
         monoTag: "Action",
         action: () => {
-          setPaletteOpen(false);
-          setLaunchError(null);
-          setRunModalOpen(true);
+          openRunModal();
         },
       },
     ];
@@ -240,6 +468,7 @@ function AppShellInner({
     ];
   }, [
     inspectRunId,
+    openRunModal,
     paletteQuery,
     projectMeta.suiteVersion,
     router,
@@ -289,16 +518,46 @@ function AppShellInner({
     }
   };
 
+  const canSubmitRun = useMemo(() => {
+    if (suiteCases.length === 0) return false;
+    if (!activeProviderMeta.configured) return false;
+    if (!evalBranch.trim()) return false;
+    if (evalProvider === "http-endpoint" && !evalTargetUrl.trim()) return false;
+    if (evalProvider === "openai-compatible" && !evalModel.trim()) return false;
+    return true;
+  }, [
+    activeProviderMeta.configured,
+    evalBranch,
+    evalModel,
+    evalProvider,
+    evalTargetUrl,
+    suiteCases.length,
+  ]);
+
   const handleLaunchEval = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!evalCtx || launching) return;
+    if (!evalCtx || launching || !canSubmitRun) return;
     setLaunching(true);
     setLaunchError(null);
 
+    const targetUrl =
+      evalProvider === "http-endpoint"
+        ? evalTargetUrl.trim()
+        : evalProvider === "openai-compatible"
+          ? evalBaseUrl.trim() || null
+          : null;
+
+    const modelToSend =
+      evalProvider === "mock-deterministic"
+        ? "mock-deterministic"
+        : evalModel.trim() || activeProviderMeta.defaultModel || "default";
+
     const res = await evalCtx.launchEvalRun({
-      branch: evalBranch,
-      model: evalModel,
+      branch: evalBranch.trim() || projectMeta.defaultBranch,
+      provider: evalProvider,
+      model: modelToSend,
       chunking: evalChunking,
+      targetUrl,
     });
     setLaunching(false);
 
@@ -335,6 +594,22 @@ function AppShellInner({
     return groups;
   }, [paletteItems]);
 
+  const switcherProjects = useMemo(() => {
+    if (projects.length > 0) return projects;
+    return [
+      {
+        slug: projectMeta.fullName,
+        org: projectMeta.org,
+        name: projectMeta.name,
+        defaultBranch: projectMeta.defaultBranch,
+        defaultSuiteSlug: projectMeta.suiteName,
+        suiteVersion: projectMeta.suiteVersion,
+        baselineSha: projectMeta.baselineSha,
+        runCount: runs.length,
+      },
+    ];
+  }, [projectMeta, projects, runs.length]);
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Sticky Translucent Apple Light Header (.top) */}
@@ -342,10 +617,102 @@ function AppShellInner({
         <Link href="/" className="logo">
           EvalGate
         </Link>
-        <span className="m top-meta" aria-hidden="true">
+        <span className="m hidden sm:inline" aria-hidden="true">
           /
         </span>
-        <b className="top-meta whitespace-nowrap">{projectMeta.fullName}</b>
+
+        {/* Project Switcher Dropdown */}
+        <div ref={switcherRef} className="relative min-w-0">
+          <button
+            type="button"
+            onClick={openSwitcher}
+            aria-haspopup="menu"
+            aria-expanded={switcherOpen}
+            aria-label="Switch project"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold text-[14px] text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--mut)_10%,transparent)] transition-colors whitespace-nowrap max-w-[180px] sm:max-w-none"
+          >
+            <span className="truncate">{projectMeta.fullName}</span>
+            <ChevronDownIcon
+              className={`w-3.5 h-3.5 shrink-0 text-[var(--mut)] transition-transform duration-150 ${
+                switcherOpen ? "rotate-180 text-[var(--ink)]" : ""
+              }`}
+            />
+          </button>
+
+          {switcherOpen ? (
+            <div
+              role="menu"
+              aria-label="Projects"
+              className="absolute left-0 top-full mt-2 z-[60] w-[250px] sm:w-[280px] max-w-[calc(100vw-32px)] rounded-[14px] border border-[var(--ln)] bg-[var(--cd)] p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.10)]"
+            >
+              <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[var(--mut)]">
+                Projects
+              </div>
+              {switchError ? (
+                <div className="mx-1.5 mb-1.5 px-2.5 py-1.5 rounded-[9px] bg-[var(--badb)] text-[12px] text-[var(--bad)]">
+                  {switchError}
+                </div>
+              ) : null}
+              <div className="max-h-[260px] overflow-y-auto space-y-0.5">
+                {switcherProjects.map((proj) => {
+                  const isActive = proj.slug === projectMeta.fullName;
+                  const isBusy = switchingSlug === proj.slug;
+                  return (
+                    <button
+                      key={proj.slug}
+                      type="button"
+                      role="menuitem"
+                      disabled={isBusy}
+                      onClick={() => void handleSwitchProject(proj.slug)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors ${
+                        isActive
+                          ? "bg-[color-mix(in_srgb,var(--acc)_8%,transparent)]"
+                          : "hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                          {proj.slug}
+                        </div>
+                        <div className="text-[11.5px] text-[var(--mut)] tabular-nums">
+                          {proj.runCount}{" "}
+                          {proj.runCount === 1 ? "run" : "runs"} ·{" "}
+                          {proj.defaultBranch}
+                        </div>
+                      </div>
+                      <CheckIcon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive
+                            ? "opacity-100 text-[var(--ink)]"
+                            : "opacity-0"
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isOperator ? (
+                <>
+                  <div className="my-1.5 border-t border-[var(--ln)]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      setNewProjectOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-semibold text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)] transition-colors"
+                  >
+                    <PlusIcon className="w-3.5 h-3.5" />
+                    <span>New project</span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
         {projectMeta.baselineSha ? (
           <span className="pill PASS top-meta">
             {projectMeta.defaultBranch}@{projectMeta.baselineSha}
@@ -386,6 +753,13 @@ function AppShellInner({
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 w-full">{children}</main>
+
+      {/* New Project Modal */}
+      <NewProjectModal
+        open={newProjectOpen}
+        onClose={() => setNewProjectOpen(false)}
+        onCreated={handleProjectCreated}
+      />
 
       {/* Quick Jump Command Palette (⌘K) */}
       {paletteOpen ? (
@@ -516,7 +890,7 @@ function AppShellInner({
         </div>
       ) : null}
 
-      {/* Trigger Evaluation Run Modal (Pure Apple Light) */}
+      {/* Trigger Evaluation Run Modal (Design A + Live Provider Readiness) */}
       {runModalOpen ? (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center px-4"
@@ -531,7 +905,7 @@ function AppShellInner({
 
           <form
             onSubmit={handleLaunchEval}
-            className="relative z-10 w-full max-w-[470px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+            className="relative z-10 w-full max-w-[520px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
           >
             <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4">
               <div>
@@ -543,7 +917,8 @@ function AppShellInner({
                 </h2>
                 <p className="text-[13px] text-[var(--mut)] mt-1">
                   Execute {projectMeta.suiteName} ({projectMeta.suiteVersion} ·{" "}
-                  {suiteCases.length || 25} cases) against{" "}
+                  {suiteCases.length}{" "}
+                  {suiteCases.length === 1 ? "case" : "cases"}) against{" "}
                   <code>
                     {projectMeta.defaultBranch}
                     {projectMeta.baselineSha
@@ -569,64 +944,253 @@ function AppShellInner({
                 </div>
               ) : null}
 
+              {suiteCases.length === 0 ? (
+                <div className="px-4 py-2.5 rounded-[12px] bg-[var(--wnb)] text-[13px] font-medium text-[var(--wn)]">
+                  This suite has 0 test cases. Add at least one case in{" "}
+                  <Link
+                    href="/suites"
+                    onClick={() => setRunModalOpen(false)}
+                    className="underline font-semibold"
+                  >
+                    Test Suites
+                  </Link>{" "}
+                  before running an evaluation.
+                </div>
+              ) : null}
+
+              {/* Provider Selector with Real Backend Status Badges */}
               <div className="space-y-1.5">
                 <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                  Target Branch / Ref
+                  Provider
                 </label>
-                <MonochromeSelect
-                  ariaLabel="Target Branch"
-                  value={evalBranch}
-                  onChange={setEvalBranch}
-                  mono
-                  fullWidth
-                  size="md"
-                  options={[
-                    {
-                      value: "canary/gemini-2-pro",
-                      label: "canary/gemini-2-pro",
-                      meta: "7b4f91e",
-                    },
-                    {
-                      value: "feat/ast-chunking-flash",
-                      label: "feat/ast-chunking-flash",
-                      meta: "PR #42",
-                    },
-                    {
-                      value: projectMeta.defaultBranch,
-                      label: projectMeta.defaultBranch,
-                      meta: projectMeta.baselineSha ?? "bootstrap",
-                    },
-                  ]}
-                />
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                  role="radiogroup"
+                  aria-label="Evaluation provider"
+                >
+                  {providerItems.map((prov) => {
+                    const selected = evalProvider === prov.id;
+                    return (
+                      <button
+                        key={prov.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() =>
+                          applyProviderDefaults(prov.id, providerItems)
+                        }
+                        className={`flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-[12px] border text-left transition-colors ${
+                          selected
+                            ? "border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_6%,transparent)]"
+                            : "border-[var(--ln)] hover:border-[var(--mut)]"
+                        }`}
+                      >
+                        <span className="text-[13px] font-semibold leading-snug text-[var(--ink)] whitespace-nowrap">
+                          {prov.label}
+                        </span>
+                        <span
+                          className={`pill ${
+                            prov.configured ? "PASS" : "FAIL"
+                          } shrink-0`}
+                        >
+                          {prov.configured ? "Ready" : "Missing API Key"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {!activeProviderMeta.configured &&
+                activeProviderMeta.missingEnvHint ? (
+                  <p className="text-[12px] text-[var(--bad)] pt-0.5">
+                    {activeProviderMeta.missingEnvHint}
+                  </p>
+                ) : null}
+                {activeProviderMeta.simulated ? (
+                  <p className="text-[12px] text-[var(--mut)] pt-0.5">
+                    Simulated offline provider — no external API calls.
+                  </p>
+                ) : null}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                    Candidate Model
-                  </label>
-                  <MonochromeSelect
-                    ariaLabel="Candidate Model"
-                    value={evalModel}
-                    onChange={setEvalModel}
-                    mono
-                    fullWidth
-                    size="md"
-                    options={[
-                      {
-                        value: "gemini-2.0-pro-exp",
-                        label: "gemini-2.0-pro-exp",
-                      },
-                      { value: "gemini-2.0-flash", label: "gemini-2.0-flash" },
-                      { value: "gemini-1.5-pro", label: "gemini-1.5-pro" },
-                      {
-                        value: "mock-deterministic",
-                        label: "mock-deterministic",
-                      },
-                    ]}
-                  />
+              {/* Dynamic Provider-Specific Inputs */}
+              {evalProvider === "http-endpoint" ? (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="eval-target-url"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
+                      Target URL
+                    </label>
+                    <input
+                      id="eval-target-url"
+                      type="url"
+                      required
+                      value={evalTargetUrl}
+                      onChange={(e) => setEvalTargetUrl(e.target.value)}
+                      placeholder={
+                        allowLocalTargets
+                          ? "http://127.0.0.1:8080/eval"
+                          : "https://staging.example.com/eval"
+                      }
+                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                    />
+                    <p className="text-[11.5px] text-[var(--mut)]">
+                      {allowLocalTargets
+                        ? "Local loopback targets enabled for dev. Cloud metadata IPs stay blocked."
+                        : "Public HTTPS only (SSRF-pinned). Set EVALGATE_ALLOW_LOCAL_TARGETS=true in dev for localhost."}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-http-model"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
+                        Model Label
+                      </label>
+                      <input
+                        id="eval-http-model"
+                        type="text"
+                        value={evalModel}
+                        onChange={(e) => setEvalModel(e.target.value)}
+                        placeholder="http-target"
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)]"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                        Chunking Strategy
+                      </label>
+                      <MonochromeSelect
+                        ariaLabel="Chunking Strategy"
+                        value={evalChunking}
+                        onChange={setEvalChunking}
+                        mono
+                        fullWidth
+                        size="md"
+                        options={[
+                          { value: "ast-treesitter", label: "ast-treesitter" },
+                          { value: "regex-512", label: "regex-512" },
+                          { value: "custom", label: "custom" },
+                        ]}
+                      />
+                    </div>
+                  </div>
                 </div>
+              ) : null}
 
+              {evalProvider === "openai-compatible" ? (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="eval-openai-base"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
+                      Base URL
+                    </label>
+                    <input
+                      id="eval-openai-base"
+                      type="url"
+                      value={evalBaseUrl}
+                      onChange={(e) => setEvalBaseUrl(e.target.value)}
+                      placeholder={
+                        allowLocalTargets
+                          ? "http://127.0.0.1:11434/v1"
+                          : "https://api.openai.com/v1"
+                      }
+                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                    />
+                    <p className="text-[11.5px] text-[var(--mut)]">
+                      {allowLocalTargets
+                        ? "Works with OpenAI, Groq, OpenRouter, or local Ollama/vLLM (/v1)."
+                        : "Supports HTTPS OpenAI, Groq, OpenRouter, or vLLM gateways (SSRF-pinned)."}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-openai-model"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
+                        Model
+                      </label>
+                      <input
+                        id="eval-openai-model"
+                        type="text"
+                        required
+                        value={evalModel}
+                        onChange={(e) => setEvalModel(e.target.value)}
+                        placeholder="gpt-4o-mini"
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                        Chunking Strategy
+                      </label>
+                      <MonochromeSelect
+                        ariaLabel="Chunking Strategy"
+                        value={evalChunking}
+                        onChange={setEvalChunking}
+                        mono
+                        fullWidth
+                        size="md"
+                        options={[
+                          { value: "ast-treesitter", label: "ast-treesitter" },
+                          { value: "regex-512", label: "regex-512" },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {evalProvider === "gemini" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      Candidate Model
+                    </label>
+                    <MonochromeSelect
+                      ariaLabel="Candidate Model"
+                      value={evalModel}
+                      onChange={setEvalModel}
+                      mono
+                      fullWidth
+                      size="md"
+                      options={(
+                        activeProviderMeta.supportedModels.length > 0
+                          ? activeProviderMeta.supportedModels
+                          : [
+                              "gemini-2.0-flash",
+                              "gemini-1.5-pro",
+                              "gemini-2.0-pro-exp",
+                            ]
+                      ).map((m) => ({ value: m, label: m }))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      Chunking Strategy
+                    </label>
+                    <MonochromeSelect
+                      ariaLabel="Chunking Strategy"
+                      value={evalChunking}
+                      onChange={setEvalChunking}
+                      mono
+                      fullWidth
+                      size="md"
+                      options={[
+                        { value: "ast-treesitter", label: "ast-treesitter" },
+                        { value: "regex-512", label: "regex-512" },
+                      ]}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {evalProvider === "mock-deterministic" ? (
                 <div className="space-y-1.5">
                   <label className="block text-[13px] font-semibold text-[var(--ink)]">
                     Chunking Strategy
@@ -639,23 +1203,30 @@ function AppShellInner({
                     fullWidth
                     size="md"
                     options={[
-                      { value: "ast-treesitter", label: "ast-treesitter" },
                       { value: "regex-512", label: "regex-512" },
+                      { value: "ast-treesitter", label: "ast-treesitter" },
                     ]}
                   />
                 </div>
-              </div>
+              ) : null}
 
-              <div className="px-4 py-3 rounded-[14px] border border-[var(--ln)] flex items-center justify-between text-[13px]">
-                <span className="text-[var(--mut)]">Est. runtime &amp; cost</span>
-                <span className="font-semibold text-[var(--ink)]">
-                  {evalModel === "mock-deterministic" ? "~1s" : "~45s"} ·{" "}
-                  {evalModel === "gemini-2.0-flash"
-                    ? "$0.0257"
-                    : evalModel === "mock-deterministic"
-                      ? "$0.0000"
-                      : "$0.0312"}
-                </span>
+              {/* Target Branch Input */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="eval-branch"
+                  className="block text-[13px] font-semibold text-[var(--ink)]"
+                >
+                  Target Branch / Ref
+                </label>
+                <input
+                  id="eval-branch"
+                  type="text"
+                  required
+                  value={evalBranch}
+                  onChange={(e) => setEvalBranch(e.target.value)}
+                  placeholder={projectMeta.defaultBranch || "main"}
+                  className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                />
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-2.5">
@@ -667,7 +1238,11 @@ function AppShellInner({
                 >
                   Cancel
                 </button>
-                <button type="submit" disabled={launching} className="cta">
+                <button
+                  type="submit"
+                  disabled={launching || !canSubmitRun}
+                  className="cta disabled:opacity-45 disabled:cursor-not-allowed"
+                >
                   {launching ? "Starting…" : "Start evaluation"}
                 </button>
               </div>
@@ -681,15 +1256,21 @@ function AppShellInner({
 
 export function AppShell({
   projectMeta,
+  initialProjects = [],
+  isOperator = false,
   initialRuns,
   initialCounts,
   initialCases,
+  initialProvidersStatus = null,
   children,
 }: {
   projectMeta: ProjectMeta;
+  initialProjects?: ProjectSummary[];
+  isOperator?: boolean;
   initialRuns: EvalRun[];
   initialCounts: RunFilterCounts | null;
   initialCases: GoldenTestCase[];
+  initialProvidersStatus?: ProvidersStatusResponse | null;
   children: React.ReactNode;
 }) {
   return (
@@ -699,7 +1280,13 @@ export function AppShell({
       suiteName={projectMeta.suiteName}
       suiteVersion={projectMeta.suiteVersion}
     >
-      <AppShellInner projectMeta={projectMeta} suiteCases={initialCases}>
+      <AppShellInner
+        projectMeta={projectMeta}
+        initialProjects={initialProjects}
+        isOperator={isOperator}
+        suiteCases={initialCases}
+        initialProvidersStatus={initialProvidersStatus}
+      >
         {children}
       </AppShellInner>
     </EvalProvider>

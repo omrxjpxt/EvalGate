@@ -2,8 +2,10 @@ import { BackendUnavailableCard } from "@/components/BackendUnavailableCard";
 import { SuitesManager } from "@/components/SuitesManager";
 import {
   BackendFetchError,
+  fetchProjectMeta,
   fetchSuiteCases,
   fetchSuiteVersions,
+  getActiveServerProjectSlug,
 } from "@/lib/api-server";
 
 export const dynamic = "force-dynamic";
@@ -11,14 +13,16 @@ export const dynamic = "force-dynamic";
 export default async function SuitesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ case?: string }>;
+  searchParams: Promise<{ case?: string; project?: string }>;
 }) {
-  const { case: initialCaseId } = await searchParams;
+  const { case: initialCaseId, project: queryProject } = await searchParams;
 
   try {
+    const activeSlug = await getActiveServerProjectSlug(queryProject);
+    const meta = await fetchProjectMeta(activeSlug);
     const [versionsRes, casesRes] = await Promise.all([
-      fetchSuiteVersions(),
-      fetchSuiteCases(),
+      fetchSuiteVersions(meta.suiteName, activeSlug),
+      fetchSuiteCases(meta.suiteName, undefined, activeSlug),
     ]);
 
     return (

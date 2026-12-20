@@ -5,6 +5,7 @@ import {
   BackendFetchError,
   fetchGatePolicy,
   fetchRunDetail,
+  getActiveServerProjectSlug,
 } from "@/lib/api-server";
 import { isValidResourceId } from "@/lib/path-safety";
 
@@ -15,18 +16,19 @@ export default async function RunDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ case?: string }>;
+  searchParams: Promise<{ case?: string; project?: string }>;
 }) {
   const { id } = await params;
   if (!isValidResourceId(id)) {
     notFound();
   }
-  const { case: initialCaseId } = await searchParams;
+  const { case: initialCaseId, project: queryProject } = await searchParams;
 
   try {
+    const activeSlug = await getActiveServerProjectSlug(queryProject);
     const [detail, policy] = await Promise.all([
-      fetchRunDetail(id),
-      fetchGatePolicy(),
+      fetchRunDetail(id, { projectSlug: activeSlug }),
+      fetchGatePolicy(activeSlug),
     ]);
 
     if (!detail) {

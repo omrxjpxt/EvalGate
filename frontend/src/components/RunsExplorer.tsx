@@ -137,15 +137,21 @@ export function RunsExplorer({
   runs: initialRuns,
   initialCounts,
   gatePolicy,
+  projectSlug,
+  defaultBranch = "main",
+  caseCount = 0,
 }: {
   runs: EvalRun[];
   initialCounts?: RunFilterCounts;
   gatePolicy?: GatePolicy;
+  projectSlug?: string;
+  defaultBranch?: string;
+  caseCount?: number;
 }) {
   const router = useRouter();
   const evalCtx = useEvalContext();
   const runs = useMemo(
-    () => (evalCtx?.runs && evalCtx.runs.length > 0 ? evalCtx.runs : initialRuns),
+    () => (evalCtx?.runs ? (evalCtx.runs.length > 0 ? evalCtx.runs : initialRuns) : initialRuns),
     [evalCtx?.runs, initialRuns]
   );
 
@@ -178,16 +184,16 @@ export function RunsExplorer({
     return {
       all: runs.length,
       pr: runs.filter((r) => r.prNumber !== null).length,
-      main: runs.filter((r) => r.branch === "main").length,
+      main: runs.filter((r) => r.branch === defaultBranch).length,
       failed: runs.filter((r) => r.verdict === "FAIL").length,
     };
-  }, [evalCtx?.counts, initialCounts, runs]);
+  }, [evalCtx?.counts, initialCounts, runs, defaultBranch]);
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase();
     return runs.filter((run) => {
       if (tab === "pr" && run.prNumber === null) return false;
-      if (tab === "main" && run.branch !== "main") return false;
+      if (tab === "main" && run.branch !== defaultBranch) return false;
       if (tab === "failed" && run.verdict !== "FAIL") return false;
 
       if (!q) return true;
@@ -201,7 +207,7 @@ export function RunsExplorer({
         run.chunking.toLowerCase().includes(q)
       );
     });
-  }, [runs, tab, query]);
+  }, [runs, tab, query, defaultBranch]);
 
   const selectedRun = useMemo(() => {
     return (
@@ -295,7 +301,7 @@ export function RunsExplorer({
             [
               { id: "all", label: "All", count: counts.all },
               { id: "pr", label: "PRs", count: counts.pr },
-              { id: "main", label: "main", count: counts.main },
+              { id: "main", label: defaultBranch, count: counts.main },
               { id: "failed", label: "Failed", count: counts.failed },
             ] as const
           ).map((item) => {
@@ -336,7 +342,35 @@ export function RunsExplorer({
           aria-label="Evaluation runs"
         >
           {filteredRuns.length === 0 ? (
-            <p className="m p-6">No runs match this filter.</p>
+            <div className="p-8 space-y-2.5">
+              {runs.length === 0 ? (
+                <>
+                  <div className="text-[15px] font-bold text-[var(--ink)]">
+                    No evaluation runs yet
+                  </div>
+                  <p className="m text-[13.5px] leading-[1.5] max-w-[460px]">
+                    {projectSlug ? (
+                      <>
+                        <code>{projectSlug}</code> has no recorded runs yet.{" "}
+                      </>
+                    ) : null}
+                    {caseCount === 0
+                      ? "Add golden test cases in Test Suites first, then click Run eval or trigger from GitHub Actions."
+                      : "Click Run eval to run your first evaluation baseline, or trigger a sweep from GitHub Actions."}
+                  </p>
+                  {caseCount === 0 ? (
+                    <div className="pt-1">
+                      <Link href="/suites" className="btn-pill inline-flex items-center gap-1.5">
+                        <span>Go to Test Suites</span>
+                        <ArrowRightIcon className="w-3.5 h-3.5" />
+                      </Link>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <p className="m">No runs match this filter.</p>
+              )}
+            </div>
           ) : (
             filteredRuns.map((run) => {
               const isSelected = selectedRun?.id === run.id;

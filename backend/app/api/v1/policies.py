@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from urllib.parse import unquote
-
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_project
+from app.api.deps import require_auth, require_project, resolve_authorized_project
 from app.api.errors import APIError
+from app.core.security import AuthContext
 from app.db.session import get_db
 from app.models.eval import EvalRun
 from app.models.project import GatePolicy, Project
@@ -64,12 +63,6 @@ async def _update_policy(
     return _policy_to_dto(policy)
 
 
-def _assert_project_slug(project: Project, raw_slug: str) -> None:
-    decoded = unquote(raw_slug).strip("/")
-    if decoded != project.slug:
-        raise APIError(404, "PROJECT_NOT_FOUND", f"Project '{decoded}' was not found.")
-
-
 @router.get("/policies", response_model=GatePolicyDTO)
 async def get_policy(
     project: Project = Depends(require_project("policy:read")),
@@ -91,10 +84,10 @@ async def put_policy(
 @router.get("/projects/{project_slug:path}/policy", response_model=GatePolicyDTO)
 async def get_project_policy(
     project_slug: str,
-    project: Project = Depends(require_project("policy:read")),
+    ctx: AuthContext = Depends(require_auth("policy:read")),
     db: AsyncSession = Depends(get_db),
 ) -> GatePolicyDTO:
-    _assert_project_slug(project, project_slug)
+    project = await resolve_authorized_project(db, ctx, project_slug)
     policy = await _get_or_404_policy(db, project)
     return _policy_to_dto(policy)
 
@@ -103,30 +96,36 @@ async def get_project_policy(
 async def put_project_policy(
     project_slug: str,
     payload: UpdateGatePolicyRequest,
-    project: Project = Depends(require_project("policy:write")),
+    ctx: AuthContext = Depends(require_auth("policy:write")),
     db: AsyncSession = Depends(get_db),
 ) -> GatePolicyDTO:
-    _assert_project_slug(project, project_slug)
+    project = await resolve_authorized_project(db, ctx, project_slug)
     return await _update_policy(db, project, payload)
 
 
 @router.get("/projects/{project_slug:path}", response_model=ProjectMetaResponse)
 async def get_project_meta(
     project_slug: str,
-    project: Project = Depends(require_project("runs:read")),
+    ctx: AuthContext = Depends(require_auth("runs:read")),
     db: AsyncSession = Depends(get_db),
 ) -> ProjectMetaResponse:
-    _assert_project_slug(project, project_slug)
-    suite = (
-        await db.execute(
-            select(Suite)
-            .where(Suite.project_id == project.id)
-            .order_by(Suite.created_at.asc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    project = await resolve_authorized_project(db, ctx, project_slug)
+    suite: Suite | None = None
+    if project.active_suite_id is not None:
+        suite = (
+            await db.execute(select(Suite).where(Suite.id == project.active_suite_id))
+        ).scalar_one_or_none()
+    if suite is None:
+        suite = (
+            await db.execute(
+                select(Suite)
+                .where(Suite.project_id == project.id)
+                .order_by(Suite.created_at.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
 
-    active_ver = "v2.4"
+    active_ver = "v1.0"
     suite_slug = suite.slug if suite else "codebase-ai-core"
     if suite is not None:
         dv = (
@@ -136,6 +135,15 @@ async def get_project_meta(
                 .limit(1)
             )
         ).scalar_one_or_none()
+        if dv is None:
+            dv = (
+                await db.execute(
+                    select(DatasetVersion)
+                    .where(DatasetVersion.suite_id == suite.id)
+                    .order_by(DatasetVersion.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
         if dv is not None:
             active_ver = dv.version
 
@@ -147,14 +155,14 @@ async def get_project_meta(
                 EvalRun.branch == project.default_branch,
                 EvalRun.verdict == "PASS",
             )
-            .order_by(EvalRun.completed_at.desc(), EvalRun.created_at.desc())
+            .order_by(EvalRun.completed_at.desc().nulls_last(), EvalRun.created_at.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
 
     return ProjectMetaResponse(
         org=project.org,
-        name=project.name,
+        name=project.display_name or project.name,
         full_name=project.slug,
         suite_name=suite_slug,
         suite_version=active_ver,
