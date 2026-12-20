@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  EASE_APPLE,
+  LivePulseDot,
+  SPRING_SNAPPY,
+} from "@/lib/motion";
 import { fetchRunDetailBff } from "@/lib/api-client";
 import { isValidResourceId } from "@/lib/path-safety";
 import type {
@@ -496,11 +502,14 @@ export function RunDiffInspector({
           </div>
         ) : run.verdict === "RUNNING" ? (
           <div className="chips">
-            <span className="chip RUNNING">
-              Evaluating {comparisons.length}/{run.totalCases} cases
-              {run.baselineSha
-                ? ` against ${run.baselineBranch}@${run.baselineSha}`
-                : ""}
+            <span className="chip RUNNING inline-flex items-center gap-2">
+              <LivePulseDot tone="warn" />
+              <span>
+                Evaluating {comparisons.length}/{run.totalCases} cases
+                {run.baselineSha
+                  ? ` against ${run.baselineBranch}@${run.baselineSha}`
+                  : ""}
+              </span>
             </span>
           </div>
         ) : (
@@ -516,7 +525,7 @@ export function RunDiffInspector({
       <div className="bar">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
           <div
-            className="seg no-scrollbar"
+            className="seg seg-motion no-scrollbar"
             role="tablist"
             aria-label="Filter evaluation cases"
           >
@@ -538,7 +547,17 @@ export function RunDiffInspector({
                   onClick={() => setTab(item.id)}
                   className={active ? "on" : undefined}
                 >
-                  {item.label} <span className="m">{item.count}</span>
+                  {active ? (
+                    <motion.span
+                      layoutId="diff-filter-pill"
+                      transition={SPRING_SNAPPY}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                    />
+                  ) : null}
+                  <span className="relative z-10">
+                    {item.label} <span className="m">{item.count}</span>
+                  </span>
                 </button>
               );
             })}
@@ -569,7 +588,11 @@ export function RunDiffInspector({
             className="pill-input w-[220px]"
           />
 
-          <div className="seg" role="tablist" aria-label="Diff view mode">
+          <div
+            className="seg seg-motion"
+            role="tablist"
+            aria-label="Diff view mode"
+          >
             <button
               type="button"
               role="tab"
@@ -577,7 +600,15 @@ export function RunDiffInspector({
               onClick={() => setDiffMode("diff")}
               className={diffMode === "diff" ? "on" : undefined}
             >
-              Line Diff
+              {diffMode === "diff" ? (
+                <motion.span
+                  layoutId="diff-mode-pill"
+                  transition={SPRING_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                />
+              ) : null}
+              <span className="relative z-10">Line Diff</span>
             </button>
             <button
               type="button"
@@ -586,7 +617,15 @@ export function RunDiffInspector({
               onClick={() => setDiffMode("raw")}
               className={diffMode === "raw" ? "on" : undefined}
             >
-              Clean Output
+              {diffMode === "raw" ? (
+                <motion.span
+                  layoutId="diff-mode-pill"
+                  transition={SPRING_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                />
+              ) : null}
+              <span className="relative z-10">Clean Output</span>
             </button>
           </div>
 
@@ -647,55 +686,67 @@ export function RunDiffInspector({
                     type="button"
                     data-case-id={item.caseId}
                     onClick={() => setSelectedId(item.caseId)}
-                    className={`w-full text-left px-4 py-3.5 transition-colors duration-100 ${
+                    className={`relative w-full text-left px-4 py-3.5 transition-colors duration-100 ${
                       isSelected
-                        ? "bg-[color-mix(in_srgb,var(--acc)_8%,transparent)]"
+                        ? ""
                         : "hover:bg-[color-mix(in_srgb,var(--mut)_7%,transparent)]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <code>{item.caseId}</code>
-                      <StatusPill status={item.diffStatus} />
-                    </div>
-                    <div className="mt-1.5 text-[13.5px] font-semibold text-[var(--ink)] line-clamp-1">
-                      {item.title}
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-[var(--mut)]">
-                      <span>{item.category}</span>
-                      <div className="flex items-center gap-1.5">
-                        {item.candidate.providerError ? (
-                          <>
-                            <span className="bad font-semibold">provider</span>
-                            <span className="m" aria-hidden="true">
-                              ·
+                    {isSelected ? (
+                      <motion.span
+                        layoutId="diff-active-case"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                        className="absolute inset-0 bg-[color-mix(in_srgb,var(--acc)_8%,transparent)] pointer-events-none"
+                      />
+                    ) : null}
+                    <div className="relative z-10">
+                      <div className="flex items-center justify-between gap-2">
+                        <code>{item.caseId}</code>
+                        <StatusPill status={item.diffStatus} />
+                      </div>
+                      <div className="mt-1.5 text-[13.5px] font-semibold text-[var(--ink)] line-clamp-1">
+                        {item.title}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-[var(--mut)]">
+                        <span>{item.category}</span>
+                        <div className="flex items-center gap-1.5">
+                          {item.candidate.providerError ? (
+                            <>
+                              <span className="bad font-semibold">
+                                provider
+                              </span>
+                              <span className="m" aria-hidden="true">
+                                ·
+                              </span>
+                            </>
+                          ) : item.candidate.schemaErrors.length > 0 ? (
+                            <>
+                              <span className="bad font-semibold">schema</span>
+                              <span className="m" aria-hidden="true">
+                                ·
+                              </span>
+                            </>
+                          ) : null}
+                          {item.baseline ? (
+                            <span
+                              className={
+                                scoreDelta !== null && scoreDelta < -0.5
+                                  ? "bad font-semibold"
+                                  : scoreDelta !== null && scoreDelta > 0.5
+                                    ? "ok font-semibold"
+                                    : "m"
+                              }
+                            >
+                              {item.baseline.judgeScore.toFixed(1)} →{" "}
+                              {item.candidate.judgeScore.toFixed(1)}
                             </span>
-                          </>
-                        ) : item.candidate.schemaErrors.length > 0 ? (
-                          <>
-                            <span className="bad font-semibold">schema</span>
-                            <span className="m" aria-hidden="true">
-                              ·
+                          ) : (
+                            <span className="m">
+                              Score {item.candidate.judgeScore.toFixed(1)}
                             </span>
-                          </>
-                        ) : null}
-                        {item.baseline ? (
-                          <span
-                            className={
-                              scoreDelta !== null && scoreDelta < -0.5
-                                ? "bad font-semibold"
-                                : scoreDelta !== null && scoreDelta > 0.5
-                                  ? "ok font-semibold"
-                                  : "m"
-                            }
-                          >
-                            {item.baseline.judgeScore.toFixed(1)} →{" "}
-                            {item.candidate.judgeScore.toFixed(1)}
-                          </span>
-                        ) : (
-                          <span className="m">
-                            Score {item.candidate.judgeScore.toFixed(1)}
-                          </span>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </div>
                   </button>
@@ -717,7 +768,14 @@ export function RunDiffInspector({
                 : "Select a test case to inspect baseline vs. candidate diff."}
             </div>
           ) : (
-            <div>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeCase.caseId}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ duration: 0.15, ease: EASE_APPLE }}
+              >
               {/* Case Header & Prompt */}
               <div className="px-6 py-5 border-b border-[var(--ln)] space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -753,7 +811,10 @@ export function RunDiffInspector({
 
               {/* Provider Error Telemetry Strip */}
               {activeCase.candidate.providerError ? (
-                <div
+                <motion.div
+                  initial={{ opacity: 0, y: 3 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18, ease: EASE_APPLE }}
                   data-testid="provider-error-callout"
                   className="px-6 py-4 bg-[var(--badb)] border-b border-[var(--ln)] space-y-2"
                 >
@@ -770,7 +831,7 @@ export function RunDiffInspector({
                     The provider failed before returning a model output. This is
                     not a JSON Schema regression from the model.
                   </p>
-                </div>
+                </motion.div>
               ) : null}
 
               {/* Schema Validation Failures Strip (skip legacy synthetic provider-failure entries) */}
@@ -1271,7 +1332,12 @@ export function RunDiffInspector({
                 </div>
 
                 {/* ROW 4 LEFT: BASELINE JUDGE RATIONALE */}
-                <div className="order-4 xl:order-none px-5 py-3.5 bg-[color-mix(in_srgb,var(--mut)_3%,transparent)] border-b xl:border-b-0 xl:border-r border-[var(--ln)] text-[13px] text-[var(--mut)] min-w-0">
+                <motion.div
+                  initial={{ opacity: 0, y: 3 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18, delay: 0.04, ease: EASE_APPLE }}
+                  className="order-4 xl:order-none px-5 py-3.5 bg-[color-mix(in_srgb,var(--mut)_3%,transparent)] border-b xl:border-b-0 xl:border-r border-[var(--ln)] text-[13px] text-[var(--mut)] min-w-0"
+                >
                   <span className="font-semibold text-[var(--ink)]">
                     Judge rationale:{" "}
                   </span>
@@ -1293,10 +1359,15 @@ export function RunDiffInspector({
                   ) : (
                     "Available once a passing baseline exists."
                   )}
-                </div>
+                </motion.div>
 
                 {/* ROW 4 RIGHT: CANDIDATE JUDGE RATIONALE */}
-                <div className="order-8 xl:order-none px-5 py-3.5 bg-[color-mix(in_srgb,var(--mut)_3%,transparent)] text-[13px] text-[var(--mut)] min-w-0">
+                <motion.div
+                  initial={{ opacity: 0, y: 3 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18, delay: 0.06, ease: EASE_APPLE }}
+                  className="order-8 xl:order-none px-5 py-3.5 bg-[color-mix(in_srgb,var(--mut)_3%,transparent)] text-[13px] text-[var(--mut)] min-w-0"
+                >
                   <span className="font-semibold text-[var(--ink)]">
                     Judge rationale:{" "}
                   </span>
@@ -1312,9 +1383,10 @@ export function RunDiffInspector({
                       : "Heuristic"}
                   </span>
                   {activeCase.candidate.judgeRationale}
-                </div>
+                </motion.div>
               </div>
-            </div>
+              </motion.div>
+            </AnimatePresence>
           )}
         </section>
       </div>

@@ -167,11 +167,16 @@
     white-space: nowrap;
     border: 0;
     cursor: pointer;
-    transition: opacity 0.15s ease, transform 0.15s ease;
+    transition: opacity 0.15s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 0.15s ease;
   }
 
-  .cta:hover {
+  .cta:hover:not(:disabled) {
     opacity: 0.88;
+  }
+
+  .cta:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
   .cta:disabled {
@@ -192,11 +197,17 @@
     gap: 6px;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease,
+      transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .btn-pill:hover {
+  .btn-pill:hover:not(:disabled) {
     background: color-mix(in srgb, var(--mut) 7%, var(--cd));
+    border-color: color-mix(in srgb, var(--mut) 38%, var(--ln));
+  }
+
+  .btn-pill:active:not(:disabled) {
+    transform: scale(0.98);
   }
 
   .btn-pill:disabled {
@@ -232,22 +243,32 @@
   }
 
   .nav a {
+    position: relative;
     padding: 7px 14px;
     border-radius: 99px;
     color: var(--mut);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 0.15s ease, background-color 0.15s ease;
+    transition: color 0.16s ease, background-color 0.16s ease,
+      transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .nav a:hover:not(.on) {
     color: var(--ink);
   }
 
+  .nav a:active {
+    transform: scale(0.97);
+  }
+
   .nav a.on {
     background: var(--ink);
     color: var(--bg);
+  }
+
+  .nav.nav-motion a.on {
+    background: transparent;
   }
 
   .sp {
@@ -279,6 +300,17 @@
     width: 280px;
     max-width: 100%;
     font: inherit;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .pill-input:hover {
+    border-color: color-mix(in srgb, var(--mut) 42%, var(--ln));
+  }
+
+  .pill-input:focus {
+    outline: none;
+    border-color: var(--acc);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 14%, transparent);
   }
 
   .pill-input::placeholder {
@@ -295,6 +327,7 @@
   }
 
   .seg button {
+    position: relative;
     padding: 6px 14px;
     border-radius: 99px;
     font-weight: 500;
@@ -302,17 +335,26 @@
     white-space: nowrap;
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease,
-      box-shadow 0.15s ease;
+      box-shadow 0.15s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .seg button:hover:not(.on) {
     color: var(--ink);
   }
 
+  .seg button:active {
+    transform: scale(0.97);
+  }
+
   .seg button.on {
     background: var(--cd);
     color: var(--ink);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  }
+
+  .seg.seg-motion button.on {
+    background: transparent;
+    box-shadow: none;
   }
 
   .split {
@@ -546,7 +588,6 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    animation: drawer-slide-in 0.3s cubic-bezier(0.3, 0.8, 0.3, 1);
   }
 
   .x2 {
@@ -558,11 +599,16 @@
     align-items: center;
     justify-content: center;
     color: var(--ink);
-    transition: background-color 0.15s ease;
+    transition: background-color 0.15s ease,
+      transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .x2:hover {
     background: color-mix(in srgb, var(--mut) 24%, transparent);
+  }
+
+  .x2:active {
+    transform: scale(0.94);
   }
 }
 
@@ -620,15 +666,6 @@ input[type="number"] {
   }
   50% {
     opacity: 0.35;
-  }
-}
-
-@keyframes drawer-slide-in {
-  from {
-    transform: translateX(102%);
-  }
-  to {
-    transform: translateX(0);
   }
 }
 

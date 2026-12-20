@@ -3,6 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  AnimatedNumber,
+  EASE_APPLE,
+  FADE_FAST,
+  LivePulseDot,
+  SPRING_SNAPPY,
+} from "@/lib/motion";
 import { buildRunHref } from "@/lib/path-safety";
 import type {
   CaseOutcomeTick,
@@ -253,6 +261,23 @@ export function RunsExplorer({
     [selectedRun, evaluatedCount, topRegressions.length, gatePolicy]
   );
 
+  const liveProgressRatio = useMemo(() => {
+    const active = evalCtx?.lastTriggeredRun;
+    if (!active || active.verdict !== "RUNNING") return 1;
+    const track = active.outcomeTrack ?? [];
+    if (track.length > 0 && active.totalCases > 0) {
+      const done = track.filter((t) => t.status !== "PENDING").length;
+      if (done > 0) return Math.min(1, Math.max(0.05, done / active.totalCases));
+    }
+    const m = /(\d+)\s*\/\s*(\d+)/.exec(active.completedAt);
+    if (m) {
+      const done = Number(m[1]);
+      const total = Number(m[2]);
+      if (total > 0) return Math.min(1, Math.max(0.05, done / total));
+    }
+    return 0.06;
+  }, [evalCtx?.lastTriggeredRun]);
+
   return (
     <div className="wrap">
       {/* Page Heading */}
@@ -262,45 +287,72 @@ export function RunsExplorer({
       </p>
 
       {/* Live Notification Banner (only after launching a run via Run eval modal) */}
-      {evalCtx?.lastTriggeredRun ? (
-        <div className="card mt-5 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <StatusPill
-              status={evalCtx.lastTriggeredRun.verdict}
-              label={
-                evalCtx.lastTriggeredRun.verdict === "RUNNING"
-                  ? evalCtx.lastTriggeredRun.completedAt.startsWith("Running · ")
-                    ? `LIVE · ${evalCtx.lastTriggeredRun.completedAt.replace("Running · ", "")}`
-                    : "QUEUED"
-                  : undefined
-              }
-            />
-            <b className="truncate">{evalCtx.lastTriggeredRun.title}</b>
-            <code>{evalCtx.lastTriggeredRun.branch}</code>
-          </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <Link
-              href={buildRunHref(evalCtx.lastTriggeredRun.id)}
-              className="font-semibold hover:underline"
-            >
-              Live diff →
-            </Link>
-            <button
-              type="button"
-              onClick={evalCtx.clearLastTriggered}
-              aria-label="Dismiss run notification"
-              className="x2"
-            >
-              <XIcon className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      ) : null}
+      <AnimatePresence initial={false}>
+        {evalCtx?.lastTriggeredRun ? (
+          <motion.div
+            key={evalCtx.lastTriggeredRun.id}
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={FADE_FAST}
+            className="card mt-5 overflow-hidden"
+          >
+            <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {evalCtx.lastTriggeredRun.verdict === "RUNNING" ? (
+                  <LivePulseDot tone="warn" />
+                ) : null}
+                <StatusPill
+                  status={evalCtx.lastTriggeredRun.verdict}
+                  label={
+                    evalCtx.lastTriggeredRun.verdict === "RUNNING"
+                      ? evalCtx.lastTriggeredRun.completedAt.startsWith(
+                          "Running · "
+                        )
+                        ? `LIVE · ${evalCtx.lastTriggeredRun.completedAt.replace("Running · ", "")}`
+                        : "QUEUED"
+                      : undefined
+                  }
+                />
+                <b className="truncate">{evalCtx.lastTriggeredRun.title}</b>
+                <code>{evalCtx.lastTriggeredRun.branch}</code>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <Link
+                  href={buildRunHref(evalCtx.lastTriggeredRun.id)}
+                  className="font-semibold hover:underline"
+                >
+                  Live diff →
+                </Link>
+                <button
+                  type="button"
+                  onClick={evalCtx.clearLastTriggered}
+                  aria-label="Dismiss run notification"
+                  className="x2"
+                >
+                  <XIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            {evalCtx.lastTriggeredRun.verdict === "RUNNING" ? (
+              <div className="h-[2.5px] w-full bg-[color-mix(in_srgb,var(--wn)_18%,transparent)] overflow-hidden">
+                <motion.div
+                  className="h-full w-full bg-[var(--wn)]"
+                  style={{ transformOrigin: "left" }}
+                  initial={{ scaleX: 0.04 }}
+                  animate={{ scaleX: liveProgressRatio }}
+                  transition={{ duration: 0.35, ease: EASE_APPLE }}
+                />
+              </div>
+            ) : null}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {/* Filter Bar (.bar) */}
       <div className="bar">
         <div
-          className="seg"
+          className="seg seg-motion"
           role="tablist"
           aria-label="Filter runs by source or verdict"
         >
@@ -322,7 +374,17 @@ export function RunsExplorer({
                 onClick={() => setTab(item.id)}
                 className={active ? "on" : undefined}
               >
-                {item.label} <span className="m">{item.count}</span>
+                {active ? (
+                  <motion.span
+                    layoutId="runs-filter-pill"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  />
+                ) : null}
+                <span className="relative z-10">
+                  {item.label} <span className="m">{item.count}</span>
+                </span>
               </button>
             );
           })}
@@ -379,7 +441,7 @@ export function RunsExplorer({
               )}
             </div>
           ) : (
-            filteredRuns.map((run) => {
+            filteredRuns.map((run, idx) => {
               const isSelected = selectedRun?.id === run.id;
               const passTone = deltaTone(run.passRateDelta, false, 0);
               const latTone = deltaTone(run.p95LatencyDeltaMs, true, 100);
@@ -389,11 +451,19 @@ export function RunsExplorer({
                 : run.completedAt.replace(/ ago$/, "");
 
               return (
-                <div
+                <motion.div
                   key={run.id}
                   role="listitem"
                   tabIndex={0}
                   aria-current={isSelected ? "true" : undefined}
+                  initial={idx < 10 ? { opacity: 0, y: 6 } : false}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: 0.18,
+                    delay: idx < 10 ? idx * 0.025 : 0,
+                    ease: EASE_APPLE,
+                  }}
+                  whileTap={{ scale: 0.994 }}
                   onClick={() => setSelectedRunId(run.id)}
                   onDoubleClick={() => router.push(buildRunHref(run.id))}
                   onKeyDown={(e) => {
@@ -474,7 +544,7 @@ export function RunsExplorer({
 
                   {/* Col 7: Time */}
                   <div className="m x text-right">{compactWhen}</div>
-                </div>
+                </motion.div>
               );
             })
           )}
@@ -487,69 +557,82 @@ export function RunsExplorer({
         >
           {selectedRun ? (
             <div className="det">
-              {/* Top .dh */}
-              <div className="dh !gap-1.5 flex-wrap">
-                <StatusPill status={selectedRun.verdict} />
-                {selectedRun.provider === "mock-deterministic" ? (
-                  <span className="inline-flex items-center px-2 py-[2px] rounded-full text-[10.5px] font-bold tracking-[0.04em] NEUTRAL shrink-0">
-                    MOCK
-                  </span>
-                ) : null}
-                <span className="m shrink-0" aria-hidden="true">
-                  ·
-                </span>
-                <b className="shrink-0">{selectedRun.label}</b>
-                {selectedRun.author ? (
-                  <>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`head-${selectedRun.id}`}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={FADE_FAST}
+                >
+                  {/* Top .dh */}
+                  <div className="dh !gap-1.5 flex-wrap">
+                    {selectedRun.verdict === "RUNNING" ? (
+                      <LivePulseDot tone="warn" />
+                    ) : null}
+                    <StatusPill status={selectedRun.verdict} />
+                    {selectedRun.provider === "mock-deterministic" ? (
+                      <span className="inline-flex items-center px-2 py-[2px] rounded-full text-[10.5px] font-bold tracking-[0.04em] NEUTRAL shrink-0">
+                        MOCK
+                      </span>
+                    ) : null}
                     <span className="m shrink-0" aria-hidden="true">
                       ·
                     </span>
-                    <span className="m truncate">{selectedRun.author}</span>
-                  </>
-                ) : null}
-                <span className="m ml-auto shrink-0">
-                  {selectedRun.completedAt.startsWith("Running · ")
-                    ? `${selectedRun.completedAt.replace("Running · ", "")} live`
-                    : selectedRun.completedAt}
-                </span>
-              </div>
-
-              {/* h2 */}
-              <h2>{selectedRun.title}</h2>
-
-              {/* Branch / SHA row */}
-              <div className="flex gap-[6px] items-center flex-wrap">
-                <code>{selectedRun.branch}</code>
-                <code>{selectedRun.commitSha}</code>
-                {selectedRun.baselineSha ? (
-                  <>
-                    <span className="m" aria-hidden="true">
-                      →
+                    <b className="shrink-0">{selectedRun.label}</b>
+                    {selectedRun.author ? (
+                      <>
+                        <span className="m shrink-0" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="m truncate">{selectedRun.author}</span>
+                      </>
+                    ) : null}
+                    <span className="m ml-auto shrink-0">
+                      {selectedRun.completedAt.startsWith("Running · ")
+                        ? `${selectedRun.completedAt.replace("Running · ", "")} live`
+                        : selectedRun.completedAt}
                     </span>
-                    <code>
-                      {selectedRun.baselineBranch}@{selectedRun.baselineSha}
-                    </code>
-                  </>
-                ) : (
-                  <span className="m text-[12px]">
-                    · no passing {selectedRun.baselineBranch} baseline yet
-                  </span>
-                )}
-              </div>
+                  </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap mt-2 text-[12px]">
-                <span className="m">Prompt / Config Variant</span>
-                <code>{selectedRun.chunking}</code>
-              </div>
+                  {/* h2 */}
+                  <h2>{selectedRun.title}</h2>
 
-              {/* Reason .chips */}
-              <div className="chips">
-                {ruleTags.map((tag) => (
-                  <span key={tag.label} className={`chip ${tag.tone}`}>
-                    {tag.label}
-                  </span>
-                ))}
-              </div>
+                  {/* Branch / SHA row */}
+                  <div className="flex gap-[6px] items-center flex-wrap">
+                    <code>{selectedRun.branch}</code>
+                    <code>{selectedRun.commitSha}</code>
+                    {selectedRun.baselineSha ? (
+                      <>
+                        <span className="m" aria-hidden="true">
+                          →
+                        </span>
+                        <code>
+                          {selectedRun.baselineBranch}@{selectedRun.baselineSha}
+                        </code>
+                      </>
+                    ) : (
+                      <span className="m text-[12px]">
+                        · no passing {selectedRun.baselineBranch} baseline yet
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap mt-2 text-[12px]">
+                    <span className="m">Prompt / Config Variant</span>
+                    <code>{selectedRun.chunking}</code>
+                  </div>
+
+                  {/* Reason .chips */}
+                  <div className="chips">
+                    {ruleTags.map((tag) => (
+                      <span key={tag.label} className={`chip ${tag.tone}`}>
+                        {tag.label}
+                      </span>
+                    ))}
+                  </div>
+                </motion.div>
+              </AnimatePresence>
 
               {/* Full-width .cta */}
               <Link
@@ -560,12 +643,16 @@ export function RunsExplorer({
                 <ArrowRightIcon className="w-3.5 h-3.5 shrink-0" />
               </Link>
 
-              {/* 3-Column .stats strip */}
+              {/* 3-Column .stats strip with smooth numeric roll */}
               <div className="stats">
                 <div>
                   <small>Pass rate</small>
-                  <b data-kpi-metric="pass-rate">
-                    {selectedRun.passRate.toFixed(1)}%
+                  <b data-kpi-metric="pass-rate" className="tabular-nums">
+                    <AnimatedNumber
+                      value={selectedRun.passRate}
+                      decimals={1}
+                      suffix="%"
+                    />
                   </b>
                   <i
                     className={
@@ -579,8 +666,12 @@ export function RunsExplorer({
                 </div>
                 <div>
                   <small>p95 latency</small>
-                  <b data-kpi-metric="p95-latency">
-                    {selectedRun.p95LatencyMs}ms
+                  <b data-kpi-metric="p95-latency" className="tabular-nums">
+                    <AnimatedNumber
+                      value={selectedRun.p95LatencyMs}
+                      decimals={0}
+                      suffix="ms"
+                    />
                   </b>
                   <i
                     className={
@@ -595,8 +686,12 @@ export function RunsExplorer({
                 </div>
                 <div>
                   <small>Est. cost</small>
-                  <b data-kpi-metric="est-cost">
-                    ${selectedRun.costUsd.toFixed(4)}
+                  <b data-kpi-metric="est-cost" className="tabular-nums">
+                    <AnimatedNumber
+                      value={selectedRun.costUsd}
+                      decimals={4}
+                      prefix="$"
+                    />
                   </b>
                   <i
                     className={
@@ -610,68 +705,82 @@ export function RunsExplorer({
                 </div>
               </div>
 
-              {/* N cases label + .st barcode */}
-              <div className="lb">
-                <span>{selectedRun.totalCases} cases</span>
-                <span className="m font-normal">
-                  {selectedRun.passedCases}/{selectedRun.totalCases} passed
-                </span>
-              </div>
-              <CaseBarcode
-                cases={selectedBarcode}
-                runId={selectedRun.id}
-                tooltipPlacement="top"
-              />
-
-              {/* Top regressions label + .rg rows */}
-              <div className="lb">
-                <span>Top regressions</span>
-                <Link
-                  href={buildRunHref(selectedRun.id)}
-                  className="m font-normal hover:text-[var(--ink)] transition-colors"
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`body-${selectedRun.id}`}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={FADE_FAST}
                 >
-                  Inspect all
-                </Link>
-              </div>
-              {topRegressions.length > 0 ? (
-                <div>
-                  {topRegressions.map((item) => {
-                    const latDelta = item.latencyDeltaMs;
-                    return (
-                      <Link
-                        key={item.caseId}
-                        href={buildRunHref(selectedRun.id, item.caseId)}
-                        className="rg"
-                      >
-                        <span className="bad" aria-hidden="true">
-                          ●
-                        </span>
-                        <code>{item.caseId}</code>
-                        <span className="min-w-0 truncate">{item.reason}</span>
-                        <span
-                          className={
-                            latDelta !== null && latDelta > 0 ? "d" : "d-ok"
-                          }
-                        >
-                          {latDelta === null
-                            ? "—"
-                            : `${latDelta > 0 ? "+" : latDelta < 0 ? "−" : ""}${Math.abs(latDelta)}ms`}
-                        </span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="m py-3 border-t border-[var(--ln)]">
-                  {selectedRun.verdict === "RUNNING"
-                    ? `Evaluating ${evaluatedCount}/${selectedRun.totalCases} cases. Nothing regressed so far.`
-                    : selectedRun.verdict === "CANCELLED"
-                      ? "Run cancelled before completion after a newer commit arrived."
-                      : selectedRun.baselineSha
-                        ? `Clean run. Nothing regressed against ${selectedRun.baselineBranch}.`
-                        : "Clean bootstrap run."}
-                </div>
-              )}
+                  {/* N cases label + .st barcode */}
+                  <div className="lb">
+                    <span>{selectedRun.totalCases} cases</span>
+                    <span className="m font-normal">
+                      {selectedRun.passedCases}/{selectedRun.totalCases} passed
+                    </span>
+                  </div>
+                  <CaseBarcode
+                    cases={selectedBarcode}
+                    runId={selectedRun.id}
+                    tooltipPlacement="top"
+                  />
+
+                  {/* Top regressions label + .rg rows */}
+                  <div className="lb">
+                    <span>Top regressions</span>
+                    <Link
+                      href={buildRunHref(selectedRun.id)}
+                      className="m font-normal hover:text-[var(--ink)] transition-colors"
+                    >
+                      Inspect all
+                    </Link>
+                  </div>
+                  {topRegressions.length > 0 ? (
+                    <div>
+                      {topRegressions.map((item) => {
+                        const latDelta = item.latencyDeltaMs;
+                        return (
+                          <Link
+                            key={item.caseId}
+                            href={buildRunHref(selectedRun.id, item.caseId)}
+                            className="rg"
+                          >
+                            <span className="bad" aria-hidden="true">
+                              ●
+                            </span>
+                            <code>{item.caseId}</code>
+                            <span className="min-w-0 truncate">
+                              {item.reason}
+                            </span>
+                            <span
+                              className={
+                                latDelta !== null && latDelta > 0
+                                  ? "d"
+                                  : "d-ok"
+                              }
+                            >
+                              {latDelta === null
+                                ? "—"
+                                : `${latDelta > 0 ? "+" : latDelta < 0 ? "−" : ""}${Math.abs(latDelta)}ms`}
+                            </span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="m py-3 border-t border-[var(--ln)]">
+                      {selectedRun.verdict === "RUNNING"
+                        ? `Evaluating ${evaluatedCount}/${selectedRun.totalCases} cases. Nothing regressed so far.`
+                        : selectedRun.verdict === "CANCELLED"
+                          ? "Run cancelled before completion after a newer commit arrived."
+                          : selectedRun.baselineSha
+                            ? `Clean run. Nothing regressed against ${selectedRun.baselineBranch}.`
+                            : "Clean bootstrap run."}
+                    </div>
+                  )}
+                </motion.div>
+              </AnimatePresence>
             </div>
           ) : (
             <p className="m">Select an evaluation run to inspect results.</p>

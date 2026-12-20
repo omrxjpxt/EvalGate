@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion } from "framer-motion";
 import { usePathname, useRouter } from "next/navigation";
+import {
+  DROPDOWN_VARIANTS,
+  EASE_APPLE,
+  MODAL_BACKDROP_VARIANTS,
+  MODAL_PANEL_VARIANTS,
+  SPRING_SNAPPY,
+} from "@/lib/motion";
 import {
   ApiClientError,
   fetchProjectsBff,
@@ -641,92 +649,105 @@ function AppShellInner({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold text-[14px] text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--mut)_10%,transparent)] transition-colors whitespace-nowrap max-w-[180px] sm:max-w-none"
           >
             <span className="truncate">{projectMeta.fullName}</span>
-            <ChevronDownIcon
-              className={`w-3.5 h-3.5 shrink-0 text-[var(--mut)] transition-transform duration-150 ${
-                switcherOpen ? "rotate-180 text-[var(--ink)]" : ""
-              }`}
-            />
+            <motion.span
+              className="inline-flex shrink-0"
+              animate={{ rotate: switcherOpen ? 180 : 0 }}
+              transition={SPRING_SNAPPY}
+            >
+              <ChevronDownIcon
+                className={`w-3.5 h-3.5 transition-colors duration-150 ${
+                  switcherOpen ? "text-[var(--ink)]" : "text-[var(--mut)]"
+                }`}
+              />
+            </motion.span>
           </button>
 
-          {switcherOpen ? (
-            <div
-              role="menu"
-              aria-label="Projects"
-              className="absolute left-0 top-full mt-2 z-[60] w-[250px] sm:w-[280px] max-w-[calc(100vw-32px)] rounded-[14px] border border-[var(--ln)] bg-[var(--cd)] p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.10)]"
-            >
-              <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[var(--mut)]">
-                Projects
-              </div>
-              {switchError ? (
-                <div className="mx-1.5 mb-1.5 px-2.5 py-1.5 rounded-[9px] bg-[var(--badb)] text-[12px] text-[var(--bad)]">
-                  {switchError}
+          <AnimatePresence>
+            {switcherOpen ? (
+              <motion.div
+                role="menu"
+                aria-label="Projects"
+                variants={DROPDOWN_VARIANTS}
+                initial="hidden"
+                animate="visible"
+                exit="hidden"
+                style={{ transformOrigin: "top left" }}
+                className="absolute left-0 top-full mt-2 z-[60] w-[250px] sm:w-[280px] max-w-[calc(100vw-32px)] rounded-[14px] border border-[var(--ln)] bg-[var(--cd)] p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.10)]"
+              >
+                <div className="px-2.5 py-1.5 text-[11px] font-semibold text-[var(--mut)]">
+                  Projects
                 </div>
-              ) : null}
-              <div className="max-h-[260px] overflow-y-auto space-y-0.5">
-                {switcherProjects.map((proj) => {
-                  const isActive = proj.slug === projectMeta.fullName;
-                  const isBusy = switchingSlug === proj.slug;
-                  return (
+                {switchError ? (
+                  <div className="mx-1.5 mb-1.5 px-2.5 py-1.5 rounded-[9px] bg-[var(--badb)] text-[12px] text-[var(--bad)]">
+                    {switchError}
+                  </div>
+                ) : null}
+                <div className="max-h-[260px] overflow-y-auto space-y-0.5">
+                  {switcherProjects.map((proj) => {
+                    const isActive = proj.slug === projectMeta.fullName;
+                    const isBusy = switchingSlug === proj.slug;
+                    return (
+                      <button
+                        key={proj.slug}
+                        type="button"
+                        role="menuitem"
+                        disabled={isBusy}
+                        onClick={() => void handleSwitchProject(proj.slug)}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors ${
+                          isActive
+                            ? "bg-[color-mix(in_srgb,var(--acc)_8%,transparent)]"
+                            : "hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)]"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                              {proj.slug}
+                            </span>
+                            {proj.slug === "acme/codebase-ai" ? (
+                              <span className="inline-flex items-center px-1.5 py-[1px] rounded-full text-[10px] font-semibold tracking-[0.02em] NEUTRAL shrink-0">
+                                Sandbox
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--mut)] tabular-nums">
+                            {proj.runCount}{" "}
+                            {proj.runCount === 1 ? "run" : "runs"} ·{" "}
+                            {proj.defaultBranch}
+                          </div>
+                        </div>
+                        <CheckIcon
+                          className={`w-3.5 h-3.5 shrink-0 transition-opacity duration-150 ${
+                            isActive
+                              ? "opacity-100 text-[var(--ink)]"
+                              : "opacity-0"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {isOperator ? (
+                  <>
+                    <div className="my-1.5 border-t border-[var(--ln)]" />
                     <button
-                      key={proj.slug}
                       type="button"
                       role="menuitem"
-                      disabled={isBusy}
-                      onClick={() => void handleSwitchProject(proj.slug)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors ${
-                        isActive
-                          ? "bg-[color-mix(in_srgb,var(--acc)_8%,transparent)]"
-                          : "hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)]"
-                      }`}
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        setNewProjectOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-semibold text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)] transition-colors"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[13px] font-semibold text-[var(--ink)] truncate">
-                            {proj.slug}
-                          </span>
-                          {proj.slug === "acme/codebase-ai" ? (
-                            <span className="inline-flex items-center px-1.5 py-[1px] rounded-full text-[10px] font-semibold tracking-[0.02em] NEUTRAL shrink-0">
-                              Sandbox
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="text-[11.5px] text-[var(--mut)] tabular-nums">
-                          {proj.runCount}{" "}
-                          {proj.runCount === 1 ? "run" : "runs"} ·{" "}
-                          {proj.defaultBranch}
-                        </div>
-                      </div>
-                      <CheckIcon
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          isActive
-                            ? "opacity-100 text-[var(--ink)]"
-                            : "opacity-0"
-                        }`}
-                      />
+                      <PlusIcon className="w-3.5 h-3.5" />
+                      <span>New project</span>
                     </button>
-                  );
-                })}
-              </div>
-
-              {isOperator ? (
-                <>
-                  <div className="my-1.5 border-t border-[var(--ln)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setSwitcherOpen(false);
-                      setNewProjectOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-semibold text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--mut)_8%,transparent)] transition-colors"
-                  >
-                    <PlusIcon className="w-3.5 h-3.5" />
-                    <span>New project</span>
-                  </button>
-                </>
-              ) : null}
-            </div>
-          ) : null}
+                  </>
+                ) : null}
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </div>
 
         {projectMeta.baselineSha ? (
@@ -739,7 +760,7 @@ function AppShellInner({
           </span>
         )}
 
-        <nav className="nav no-scrollbar" aria-label="Primary">
+        <nav className="nav nav-motion no-scrollbar" aria-label="Primary">
           {NAV_ITEMS.map((item) => {
             const active = item.match(pathname);
             const targetHref =
@@ -754,7 +775,15 @@ function AppShellInner({
                 href={targetHref}
                 className={active ? "on" : undefined}
               >
-                {item.label}
+                {active ? (
+                  <motion.span
+                    layoutId="nav-active-pill"
+                    transition={SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-full bg-[var(--ink)]"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className="relative z-10">{item.label}</span>
               </Link>
             );
           })}
@@ -778,20 +807,31 @@ function AppShellInner({
       />
 
       {/* Quick Jump Command Palette (⌘K) */}
-      {paletteOpen ? (
-        <div
-          className="fixed inset-0 z-[70] flex items-start justify-center pt-[10vh] sm:pt-[12vh] px-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick Jump Command Palette"
-          onKeyDown={handlePaletteKeyDown}
-        >
+      <AnimatePresence>
+        {paletteOpen ? (
           <div
-            onClick={() => setPaletteOpen(false)}
-            className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
-          />
+            className="fixed inset-0 z-[70] flex items-start justify-center pt-[10vh] sm:pt-[12vh] px-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Jump Command Palette"
+            onKeyDown={handlePaletteKeyDown}
+          >
+            <motion.div
+              variants={MODAL_BACKDROP_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              onClick={() => setPaletteOpen(false)}
+              className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
+            />
 
-          <div className="relative z-10 w-full max-w-[580px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden">
+            <motion.div
+              variants={MODAL_PANEL_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              className="relative z-10 w-full max-w-[580px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+            >
             <div className="px-4 py-3.5 border-b border-[var(--ln)] flex items-center gap-3">
               <SearchIcon className="w-4 h-4 text-[var(--mut)] shrink-0" />
               <input
@@ -902,27 +942,37 @@ function AppShellInner({
                 {runs.length} runs · {suiteCases.length} cases
               </span>
             </div>
+            </motion.div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </AnimatePresence>
 
       {/* Trigger Evaluation Run Modal (Design A + Live Provider Readiness) */}
-      {runModalOpen ? (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center px-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="run-eval-modal-title"
-        >
+      <AnimatePresence>
+        {runModalOpen ? (
           <div
-            onClick={() => setRunModalOpen(false)}
-            className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
-          />
-
-          <form
-            onSubmit={handleLaunchEval}
-            className="relative z-10 w-full max-w-[520px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+            className="fixed inset-0 z-[70] flex items-center justify-center px-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="run-eval-modal-title"
           >
+            <motion.div
+              variants={MODAL_BACKDROP_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              onClick={() => setRunModalOpen(false)}
+              className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
+            />
+
+            <motion.form
+              variants={MODAL_PANEL_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              onSubmit={handleLaunchEval}
+              className="relative z-10 w-full max-w-[520px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+            >
             <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4">
               <div>
                 <h2
@@ -987,201 +1037,254 @@ function AppShellInner({
                   {providerItems.map((prov) => {
                     const selected = evalProvider === prov.id;
                     return (
-                      <button
+                      <motion.button
                         key={prov.id}
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        whileTap={{ scale: 0.985 }}
+                        transition={{ duration: 0.1 }}
                         onClick={() =>
                           applyProviderDefaults(prov.id, providerItems)
                         }
-                        className={`flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-[12px] border text-left transition-colors ${
+                        className={`relative flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-[12px] border text-left transition-colors ${
                           selected
-                            ? "border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_6%,transparent)]"
+                            ? "border-transparent"
                             : "border-[var(--ln)] hover:border-[var(--mut)]"
                         }`}
                       >
-                        <span className="text-[13px] font-semibold leading-snug text-[var(--ink)] whitespace-nowrap">
+                        {selected ? (
+                          <motion.span
+                            layoutId="provider-active-ring"
+                            transition={SPRING_SNAPPY}
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-[12px] border border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_6%,transparent)] pointer-events-none"
+                          />
+                        ) : null}
+                        <span className="relative z-10 text-[13px] font-semibold leading-snug text-[var(--ink)] whitespace-nowrap">
                           {prov.label}
                         </span>
                         <span
-                          className={`pill ${
+                          className={`relative z-10 pill ${
                             prov.configured ? "PASS" : "FAIL"
                           } shrink-0`}
                         >
                           {prov.configured ? "Ready" : "Missing API Key"}
                         </span>
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
-                {!activeProviderMeta.configured &&
-                activeProviderMeta.missingEnvHint ? (
-                  <p className="text-[12px] text-[var(--bad)] pt-0.5">
-                    {activeProviderMeta.missingEnvHint}
-                  </p>
-                ) : null}
-                {activeProviderMeta.simulated ? (
-                  <p className="text-[12px] text-[var(--mut)] pt-0.5">
-                    Simulated offline provider — no external API calls.
-                  </p>
-                ) : null}
+                <AnimatePresence mode="wait" initial={false}>
+                  {!activeProviderMeta.configured &&
+                  activeProviderMeta.missingEnvHint ? (
+                    <motion.p
+                      key={`hint-${evalProvider}`}
+                      initial={{ opacity: 0, y: 3 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -3 }}
+                      transition={{ duration: 0.14, ease: EASE_APPLE }}
+                      className="text-[12px] text-[var(--bad)] pt-0.5"
+                    >
+                      {activeProviderMeta.missingEnvHint}
+                    </motion.p>
+                  ) : activeProviderMeta.simulated ? (
+                    <motion.p
+                      key="hint-sim"
+                      initial={{ opacity: 0, y: 3 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -3 }}
+                      transition={{ duration: 0.14, ease: EASE_APPLE }}
+                      className="text-[12px] text-[var(--mut)] pt-0.5"
+                    >
+                      Simulated offline provider — no external API calls.
+                    </motion.p>
+                  ) : null}
+                </AnimatePresence>
               </div>
 
               {/* Dynamic Provider-Specific Inputs */}
-              {evalProvider === "http-endpoint" ? (
-                <div className="space-y-3">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="eval-target-url"
-                      className="block text-[13px] font-semibold text-[var(--ink)]"
-                    >
-                      Target URL
-                    </label>
-                    <input
-                      id="eval-target-url"
-                      type="url"
-                      required
-                      value={evalTargetUrl}
-                      onChange={(e) => setEvalTargetUrl(e.target.value)}
-                      placeholder={
-                        allowLocalTargets
-                          ? "http://127.0.0.1:8080/eval"
-                          : "https://staging.example.com/eval"
-                      }
-                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
-                    />
-                    <p className="text-[11.5px] text-[var(--mut)]">
-                      {allowLocalTargets
-                        ? "Local loopback targets enabled for dev. Cloud metadata IPs stay blocked."
-                        : "Public HTTPS only (SSRF-pinned). Set EVALGATE_ALLOW_LOCAL_TARGETS=true in dev for localhost."}
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="eval-http-model"
-                      className="block text-[13px] font-semibold text-[var(--ink)]"
-                    >
-                      Model Label
-                    </label>
-                    <input
-                      id="eval-http-model"
-                      type="text"
-                      value={evalModel}
-                      onChange={(e) => setEvalModel(e.target.value)}
-                      placeholder="http-target"
-                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)]"
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {evalProvider === "openai-compatible" ? (
-                <div className="space-y-3">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="eval-openai-base"
-                      className="block text-[13px] font-semibold text-[var(--ink)]"
-                    >
-                      Base URL
-                    </label>
-                    <input
-                      id="eval-openai-base"
-                      type="url"
-                      value={evalBaseUrl}
-                      onChange={(e) => setEvalBaseUrl(e.target.value)}
-                      placeholder={
-                        allowLocalTargets
-                          ? "http://127.0.0.1:11434/v1"
-                          : "https://api.openai.com/v1"
-                      }
-                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
-                    />
-                    <p className="text-[11.5px] text-[var(--mut)]">
-                      {allowLocalTargets
-                        ? "Works with OpenAI, Groq, OpenRouter, or local Ollama/vLLM (/v1)."
-                        : "Supports HTTPS OpenAI, Groq, OpenRouter, or vLLM gateways (SSRF-pinned)."}
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="eval-openai-model"
-                      className="block text-[13px] font-semibold text-[var(--ink)]"
-                    >
-                      Model
-                    </label>
-                    <input
-                      id="eval-openai-model"
-                      type="text"
-                      required
-                      value={evalModel}
-                      onChange={(e) => setEvalModel(e.target.value)}
-                      placeholder="gpt-4o-mini"
-                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {evalProvider === "gemini" ? (
-                <div className="space-y-2.5">
-                  <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                      Candidate Model
-                    </label>
-                    <MonochromeSelect
-                      ariaLabel="Candidate Model"
-                      value={evalCustomGeminiModel ? "__custom__" : evalModel}
-                      onChange={(val) => {
-                        if (val === "__custom__") {
-                          setEvalCustomGeminiModel(true);
-                          setEvalModel("");
-                        } else {
-                          setEvalCustomGeminiModel(false);
-                          setEvalModel(val);
-                        }
-                      }}
-                      mono
-                      fullWidth
-                      size="md"
-                      options={[
-                        ...(activeProviderMeta.supportedModels.length > 0
-                          ? activeProviderMeta.supportedModels
-                          : [
-                              "gemini-3.5-flash-lite",
-                              "gemini-helium",
-                              "gemini-3.8-flash",
-                              "gemini-4-hydrogen",
-                            ]
-                        ).map((m) => ({ value: m, label: m })),
-                        {
-                          value: "__custom__",
-                          label: "Custom model ID…",
-                        },
-                      ]}
-                    />
-                  </div>
-                  {evalCustomGeminiModel ? (
+              <AnimatePresence mode="wait" initial={false}>
+                {evalProvider === "http-endpoint" ? (
+                  <motion.div
+                    key="fields-http"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: EASE_APPLE }}
+                    className="space-y-3"
+                  >
                     <div className="space-y-1.5">
                       <label
-                        htmlFor="eval-gemini-custom-model"
-                        className="block text-[12.5px] font-semibold text-[var(--ink)]"
+                        htmlFor="eval-target-url"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
                       >
-                        Custom Gemini Model ID
+                        Target URL
                       </label>
                       <input
-                        id="eval-gemini-custom-model"
+                        id="eval-target-url"
+                        type="url"
+                        required
+                        value={evalTargetUrl}
+                        onChange={(e) => setEvalTargetUrl(e.target.value)}
+                        placeholder={
+                          allowLocalTargets
+                            ? "http://127.0.0.1:8080/eval"
+                            : "https://staging.example.com/eval"
+                        }
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
+                      />
+                      <p className="text-[11.5px] text-[var(--mut)]">
+                        {allowLocalTargets
+                          ? "Local loopback targets enabled for dev. Cloud metadata IPs stay blocked."
+                          : "Public HTTPS only (SSRF-pinned). Set EVALGATE_ALLOW_LOCAL_TARGETS=true in dev for localhost."}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-http-model"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
+                        Model Label
+                      </label>
+                      <input
+                        id="eval-http-model"
+                        type="text"
+                        value={evalModel}
+                        onChange={(e) => setEvalModel(e.target.value)}
+                        placeholder="http-target"
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] transition-colors"
+                      />
+                    </div>
+                  </motion.div>
+                ) : evalProvider === "openai-compatible" ? (
+                  <motion.div
+                    key="fields-openai"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: EASE_APPLE }}
+                    className="space-y-3"
+                  >
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-openai-base"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
+                        Base URL
+                      </label>
+                      <input
+                        id="eval-openai-base"
+                        type="url"
+                        value={evalBaseUrl}
+                        onChange={(e) => setEvalBaseUrl(e.target.value)}
+                        placeholder={
+                          allowLocalTargets
+                            ? "http://127.0.0.1:11434/v1"
+                            : "https://api.openai.com/v1"
+                        }
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
+                      />
+                      <p className="text-[11.5px] text-[var(--mut)]">
+                        {allowLocalTargets
+                          ? "Works with OpenAI, Groq, OpenRouter, or local Ollama/vLLM (/v1)."
+                          : "Supports HTTPS OpenAI, Groq, OpenRouter, or vLLM gateways (SSRF-pinned)."}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-openai-model"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
+                        Model
+                      </label>
+                      <input
+                        id="eval-openai-model"
                         type="text"
                         required
                         value={evalModel}
                         onChange={(e) => setEvalModel(e.target.value)}
-                        placeholder="e.g. gemini-4-neon, gemini-4-carbon"
-                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                        placeholder="gpt-4o-mini"
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
                       />
                     </div>
-                  ) : null}
-                </div>
-              ) : null}
+                  </motion.div>
+                ) : evalProvider === "gemini" ? (
+                  <motion.div
+                    key="fields-gemini"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: EASE_APPLE }}
+                    className="space-y-2.5"
+                  >
+                    <div className="space-y-1.5">
+                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                        Candidate Model
+                      </label>
+                      <MonochromeSelect
+                        ariaLabel="Candidate Model"
+                        value={evalCustomGeminiModel ? "__custom__" : evalModel}
+                        onChange={(val) => {
+                          if (val === "__custom__") {
+                            setEvalCustomGeminiModel(true);
+                            setEvalModel("");
+                          } else {
+                            setEvalCustomGeminiModel(false);
+                            setEvalModel(val);
+                          }
+                        }}
+                        mono
+                        fullWidth
+                        size="md"
+                        options={[
+                          ...(activeProviderMeta.supportedModels.length > 0
+                            ? activeProviderMeta.supportedModels
+                            : [
+                                "gemini-3.5-flash-lite",
+                                "gemini-helium",
+                                "gemini-3.8-flash",
+                                "gemini-4-hydrogen",
+                              ]
+                          ).map((m) => ({ value: m, label: m })),
+                          {
+                            value: "__custom__",
+                            label: "Custom model ID…",
+                          },
+                        ]}
+                      />
+                    </div>
+                    <AnimatePresence initial={false}>
+                      {evalCustomGeminiModel ? (
+                        <motion.div
+                          key="custom-gemini-input"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.14, ease: EASE_APPLE }}
+                          className="space-y-1.5"
+                        >
+                          <label
+                            htmlFor="eval-gemini-custom-model"
+                            className="block text-[12.5px] font-semibold text-[var(--ink)]"
+                          >
+                            Custom Gemini Model ID
+                          </label>
+                          <input
+                            id="eval-gemini-custom-model"
+                            type="text"
+                            required
+                            value={evalModel}
+                            onChange={(e) => setEvalModel(e.target.value)}
+                            placeholder="e.g. gemini-4-neon, gemini-4-carbon"
+                            className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
+                          />
+                        </motion.div>
+                      ) : null}
+                    </AnimatePresence>
+                  </motion.div>
+                ) : null}
+              </AnimatePresence>
 
               {/* Shared Variant & Branch Inputs */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1243,9 +1346,10 @@ function AppShellInner({
                 </button>
               </div>
             </div>
-          </form>
-        </div>
-      ) : null}
+            </motion.form>
+          </div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

@@ -2,6 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  DRAWER_PANEL_VARIANTS,
+  EASE_APPLE,
+  MODAL_BACKDROP_VARIANTS,
+  SPRING_SNAPPY,
+} from "@/lib/motion";
 import {
   ApiClientError,
   createSuiteCaseBff,
@@ -455,7 +462,7 @@ export function SuitesManager({
       {/* Toolbar (.bar) */}
       <div className="bar">
         <div
-          className="seg"
+          className="seg seg-motion"
           role="tablist"
           aria-label="Select golden suite version"
         >
@@ -470,7 +477,17 @@ export function SuitesManager({
                 onClick={() => void handleSelectVersion(v.version)}
                 className={active ? "on" : undefined}
               >
-                {v.version} <span className="m">{v.caseCount}</span>
+                {active ? (
+                  <motion.span
+                    layoutId="suites-version-pill"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  />
+                ) : null}
+                <span className="relative z-10">
+                  {v.version} <span className="m">{v.caseCount}</span>
+                </span>
               </button>
             );
           })}
@@ -507,7 +524,7 @@ export function SuitesManager({
       {/* Category Filter Strip */}
       <div className="mt-3">
         <div
-          className="seg no-scrollbar"
+          className="seg seg-motion no-scrollbar"
           role="tablist"
           aria-label="Filter test cases by category"
         >
@@ -522,13 +539,23 @@ export function SuitesManager({
                 onClick={() => setCategoryFilter(cat)}
                 className={active ? "on" : undefined}
               >
-                {cat === "all" ? (
-                  <>
-                    All <span className="m">{activeVersionCases.length}</span>
-                  </>
-                ) : (
-                  cat
-                )}
+                {active ? (
+                  <motion.span
+                    layoutId="suites-category-pill"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  />
+                ) : null}
+                <span className="relative z-10">
+                  {cat === "all" ? (
+                    <>
+                      All <span className="m">{activeVersionCases.length}</span>
+                    </>
+                  ) : (
+                    cat
+                  )}
+                </span>
               </button>
             );
           })}
@@ -602,7 +629,14 @@ export function SuitesManager({
                 Select a test case to inspect schema &amp; rubric.
               </p>
             ) : (
-              <div>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={activeCase.id}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={{ duration: 0.15, ease: EASE_APPLE }}
+                >
                 <div className="dh">
                   <StatusPill status={activeCase.lastPrStatus} />
                   <code>{activeCase.id}</code>
@@ -697,73 +731,107 @@ export function SuitesManager({
                     {activeCase.rubric}
                   </p>
                 </div>
-              </div>
+                </motion.div>
+              </AnimatePresence>
             )}
           </div>
         </aside>
       </div>
 
       {/* Apple-Style Smooth Slide-Over Drawer */}
-      {drawerOpen ? (
-        <div
-          className="fixed inset-0 z-[70] flex justify-end"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drawer-title"
-        >
+      <AnimatePresence>
+        {drawerOpen ? (
           <div
-            onClick={() => setDrawerOpen(false)}
-            className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[3px]"
-          />
+            className="fixed inset-0 z-[70] flex justify-end"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="drawer-title"
+          >
+            <motion.div
+              variants={MODAL_BACKDROP_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              onClick={() => setDrawerOpen(false)}
+              className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[3px]"
+            />
 
-          <div className="dr-panel min-w-0 max-w-full overflow-x-hidden">
-            <div className="px-5 sm:px-7 py-5 sm:py-6 border-b border-[var(--ln)] flex items-start justify-between gap-4 min-w-0">
-              <div className="min-w-0 flex-1">
-                <h2
-                  id="drawer-title"
-                  className="text-[22px] font-extrabold tracking-[-0.03em] leading-[1.15] text-[var(--ink)] break-words"
-                >
-                  Add to Golden Suite ({version})
-                </h2>
-                <p className="m text-[13px] mt-1">
-                  New cases run automatically on subsequent PR gates.
-                </p>
-              </div>
-              <button
-                ref={closeButtonRef}
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close drawer"
-                className="x2 shrink-0"
-              >
-                <XIcon className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-5 sm:px-7 pt-5 min-w-0">
-              <div className="seg w-full grid grid-cols-2">
+            <motion.div
+              variants={DRAWER_PANEL_VARIANTS}
+              initial="hidden"
+              animate="visible"
+              exit="hidden"
+              className="dr-panel min-w-0 max-w-full overflow-x-hidden"
+            >
+              <div className="px-5 sm:px-7 py-5 sm:py-6 border-b border-[var(--ln)] flex items-start justify-between gap-4 min-w-0">
+                <div className="min-w-0 flex-1">
+                  <h2
+                    id="drawer-title"
+                    className="text-[22px] font-extrabold tracking-[-0.03em] leading-[1.15] text-[var(--ink)] break-words"
+                  >
+                    Add to Golden Suite ({version})
+                  </h2>
+                  <p className="m text-[13px] mt-1">
+                    New cases run automatically on subsequent PR gates.
+                  </p>
+                </div>
                 <button
+                  ref={closeButtonRef}
                   type="button"
-                  onClick={() => setDrawerMode("single")}
-                  className={drawerMode === "single" ? "on" : undefined}
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close drawer"
+                  className="x2 shrink-0"
                 >
-                  Single Test Case
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerMode("jsonl")}
-                  className={drawerMode === "jsonl" ? "on" : undefined}
-                >
-                  Import JSONL
+                  <XIcon className="w-4 h-4" />
                 </button>
               </div>
-            </div>
 
-            {drawerMode === "single" ? (
-              <form
-                onSubmit={handleCreateSingle}
-                className="flex-1 flex flex-col min-h-0"
-              >
+              <div className="px-5 sm:px-7 pt-5 min-w-0">
+                <div className="seg seg-motion w-full grid grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMode("single")}
+                    className={drawerMode === "single" ? "on" : undefined}
+                  >
+                    {drawerMode === "single" ? (
+                      <motion.span
+                        layoutId="suites-drawer-mode-pill"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                      />
+                    ) : null}
+                    <span className="relative z-10">Single Test Case</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMode("jsonl")}
+                    className={drawerMode === "jsonl" ? "on" : undefined}
+                  >
+                    {drawerMode === "jsonl" ? (
+                      <motion.span
+                        layoutId="suites-drawer-mode-pill"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                      />
+                    ) : null}
+                    <span className="relative z-10">Import JSONL</span>
+                  </button>
+                </div>
+              </div>
+
+              <AnimatePresence mode="wait" initial={false}>
+                {drawerMode === "single" ? (
+                  <motion.form
+                    key="drawer-single"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.16, ease: EASE_APPLE }}
+                    onSubmit={handleCreateSingle}
+                    className="flex-1 flex flex-col min-h-0"
+                  >
                 <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-7 py-5 space-y-4 min-w-0">
                   {formError ? (
                     <div className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]">
@@ -925,9 +993,16 @@ export function SuitesManager({
                     {saving ? "Saving…" : "Save test case"}
                   </button>
                 </div>
-              </form>
+              </motion.form>
             ) : (
-              <div className="flex-1 flex flex-col min-h-0">
+              <motion.div
+                key="drawer-jsonl"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: EASE_APPLE }}
+                className="flex-1 flex flex-col min-h-0"
+              >
                 <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-7 py-5 space-y-4 min-w-0">
                   {jsonlServerError ? (
                     <div className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]">
@@ -1023,11 +1098,13 @@ export function SuitesManager({
                           : "Import cases"}
                   </button>
                 </div>
-              </div>
+              </motion.div>
             )}
+              </AnimatePresence>
+            </motion.div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

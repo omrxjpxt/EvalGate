@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import { EASE_APPLE, FADE_FAST, SPRING_SNAPPY } from "@/lib/motion";
 import { ApiClientError, saveGatePolicyBff } from "@/lib/api-client";
 import { buildRunHref, sanitizeHttpOriginUrl } from "@/lib/path-safety";
 import type { EvalRun, GatePolicy, ProjectMeta } from "@/lib/types";
@@ -95,10 +97,11 @@ function ToggleSwitch({
           : "bg-[color-mix(in_srgb,var(--mut)_24%,transparent)]"
       }`}
     >
-      <span
-        className={`inline-block h-[20px] w-[20px] rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.18)] transition-transform duration-150 ${
-          checked ? "translate-x-[23px]" : "translate-x-[3px]"
-        }`}
+      <motion.span
+        layout={false}
+        animate={{ x: checked ? 20 : 0 }}
+        transition={SPRING_SNAPPY}
+        className="inline-block h-[20px] w-[20px] ml-[3px] rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
       />
     </button>
   );
@@ -422,12 +425,31 @@ jobs:
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {savedNotice ? (
-            <span className="pill PASS">Policy saved</span>
-          ) : null}
-          {saveError ? (
-            <span className="pill FAIL">{saveError}</span>
-          ) : null}
+          <AnimatePresence mode="wait">
+            {savedNotice ? (
+              <motion.span
+                key="saved-pill"
+                initial={{ opacity: 0, scale: 0.92, y: 2 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: -2 }}
+                transition={{ duration: 0.16, ease: EASE_APPLE }}
+                className="pill PASS"
+              >
+                Policy saved
+              </motion.span>
+            ) : saveError ? (
+              <motion.span
+                key="error-pill"
+                initial={{ opacity: 0, scale: 0.92, y: 2 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: -2 }}
+                transition={{ duration: 0.16, ease: EASE_APPLE }}
+                className="pill FAIL"
+              >
+                {saveError}
+              </motion.span>
+            ) : null}
+          </AnimatePresence>
           <button
             type="button"
             onClick={handleReset}
@@ -752,17 +774,33 @@ jobs:
                     onClick={() => handleCopy("yaml", workflowYaml)}
                     className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--mut)] hover:text-[var(--ink)] transition-colors"
                   >
-                    {copiedYaml ? (
-                      <>
-                        <CheckIcon className="w-3.5 h-3.5 text-[var(--ok)]" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <CopyIcon className="w-3.5 h-3.5" />
-                        <span>Copy workflow</span>
-                      </>
-                    )}
+                    <AnimatePresence mode="wait" initial={false}>
+                      {copiedYaml ? (
+                        <motion.span
+                          key="yaml-copied"
+                          initial={{ opacity: 0, scale: 0.88 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.88 }}
+                          transition={{ duration: 0.12, ease: EASE_APPLE }}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <CheckIcon className="w-3.5 h-3.5 text-[var(--ok)]" />
+                          <span>Copied</span>
+                        </motion.span>
+                      ) : (
+                        <motion.span
+                          key="yaml-copy"
+                          initial={{ opacity: 0, scale: 0.88 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.88 }}
+                          transition={{ duration: 0.12, ease: EASE_APPLE }}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <CopyIcon className="w-3.5 h-3.5" />
+                          <span>Copy workflow</span>
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
                   </button>
                 </div>
                 <pre className="p-3.5 rounded-[12px] bg-[color-mix(in_srgb,var(--mut)_9%,transparent)] font-mono text-[11.5px] leading-[17px] text-[var(--ink)] overflow-x-auto">
@@ -781,21 +819,31 @@ jobs:
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               {sampleRun ? (
-                <>
+                <motion.div
+                  key={liveChecks.allPassed ? "verdict-pass" : "verdict-fail"}
+                  initial={{ opacity: 0.55, y: 2 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={FADE_FAST}
+                  className="flex items-center gap-2.5"
+                >
                   <StatusPill
                     status={liveChecks.allPassed ? "PASS" : "FAIL"}
                     label={liveChecks.allPassed ? "PASS" : "FAIL · BLOCKED"}
                   />
-                  <span className="text-[13px] font-semibold text-[var(--ink)]">
+                  <span className="text-[13px] font-semibold text-[var(--ink)] tabular-nums">
                     {7 - liveChecks.failingCount}/7 checks pass
                   </span>
-                </>
+                </motion.div>
               ) : (
                 <StatusPill status="NEUTRAL" label="BOOTSTRAP" />
               )}
             </div>
 
-            <div className="seg" role="tablist" aria-label="PR comment format">
+            <div
+              className="seg seg-motion"
+              role="tablist"
+              aria-label="PR comment format"
+            >
               <button
                 type="button"
                 role="tab"
@@ -803,7 +851,15 @@ jobs:
                 onClick={() => setPreviewMode("rendered")}
                 className={previewMode === "rendered" ? "on" : undefined}
               >
-                Rendered
+                {previewMode === "rendered" ? (
+                  <motion.span
+                    layoutId="policy-preview-mode"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  />
+                ) : null}
+                <span className="relative z-10">Rendered</span>
               </button>
               <button
                 type="button"
@@ -812,7 +868,15 @@ jobs:
                 onClick={() => setPreviewMode("raw")}
                 className={previewMode === "raw" ? "on" : undefined}
               >
-                Markdown
+                {previewMode === "raw" ? (
+                  <motion.span
+                    layoutId="policy-preview-mode"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-full bg-[var(--cd)] shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  />
+                ) : null}
+                <span className="relative z-10">Markdown</span>
               </button>
             </div>
           </div>
@@ -853,8 +917,16 @@ jobs:
                 )}
               </div>
 
-              {previewMode === "rendered" ? (
-                <div className="mt-4">
+              <AnimatePresence mode="wait" initial={false}>
+                {previewMode === "rendered" ? (
+                  <motion.div
+                    key="preview-rendered"
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -3 }}
+                    transition={FADE_FAST}
+                    className="mt-4"
+                  >
                   <div className="overflow-x-auto border-t border-[var(--ln)]">
                     <table className="w-full text-left border-collapse text-[13px]">
                       <thead>
@@ -916,9 +988,16 @@ jobs:
                       <ChevronRightIcon className="w-3.5 h-3.5" />
                     </Link>
                   </div>
-                </div>
+                </motion.div>
               ) : (
-                <div className="mt-4 pt-3.5 border-t border-[var(--ln)] space-y-3">
+                <motion.div
+                  key="preview-raw"
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={FADE_FAST}
+                  className="mt-4 pt-3.5 border-t border-[var(--ln)] space-y-3"
+                >
                   <div className="flex items-center justify-between">
                     <span className="text-[12.5px] font-semibold text-[var(--mut)]">
                       GitHub PR Comment Payload
@@ -928,24 +1007,41 @@ jobs:
                       onClick={() => handleCopy("md", markdownSource)}
                       className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--mut)] hover:text-[var(--ink)] transition-colors"
                     >
-                      {copiedMd ? (
-                        <>
-                          <CheckIcon className="w-3.5 h-3.5 text-[var(--ok)]" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <CopyIcon className="w-3.5 h-3.5" />
-                          <span>Copy Markdown</span>
-                        </>
-                      )}
+                      <AnimatePresence mode="wait" initial={false}>
+                        {copiedMd ? (
+                          <motion.span
+                            key="md-copied"
+                            initial={{ opacity: 0, scale: 0.88 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.88 }}
+                            transition={{ duration: 0.12, ease: EASE_APPLE }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <CheckIcon className="w-3.5 h-3.5 text-[var(--ok)]" />
+                            <span>Copied</span>
+                          </motion.span>
+                        ) : (
+                          <motion.span
+                            key="md-copy"
+                            initial={{ opacity: 0, scale: 0.88 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.88 }}
+                            transition={{ duration: 0.12, ease: EASE_APPLE }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <CopyIcon className="w-3.5 h-3.5" />
+                            <span>Copy Markdown</span>
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
                     </button>
                   </div>
                   <pre className="p-3.5 rounded-[12px] bg-[color-mix(in_srgb,var(--mut)_9%,transparent)] font-mono text-[11.5px] leading-[17px] text-[var(--ink)] overflow-x-auto whitespace-pre-wrap">
                     {markdownSource}
                   </pre>
-                </div>
+                </motion.div>
               )}
+              </AnimatePresence>
             </>
           )}
         </aside>

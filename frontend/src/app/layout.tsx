@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { AppShell } from "@/components/AppShell";
+import { MotionProvider } from "@/lib/motion";
 import {
   fetchProjectMeta,
   fetchProjectsList,
@@ -90,17 +91,19 @@ export default async function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
       <body className="antialiased">
-        <AppShell
-          projectMeta={projectMeta}
-          initialProjects={projects}
-          isOperator={isOperator}
-          initialRuns={initialRuns}
-          initialCounts={initialCounts}
-          initialCases={initialCases}
-          initialProvidersStatus={initialProvidersStatus}
-        >
-          {children}
-        </AppShell>
+        <MotionProvider>
+          <AppShell
+            projectMeta={projectMeta}
+            initialProjects={projects}
+            isOperator={isOperator}
+            initialRuns={initialRuns}
+            initialCounts={initialCounts}
+            initialCases={initialCases}
+            initialProvidersStatus={initialProvidersStatus}
+          >
+            {children}
+          </AppShell>
+        </MotionProvider>
       </body>
     </html>
   );
