@@ -15,6 +15,16 @@ class ProviderError(Exception):
 class RetryableProviderError(ProviderError):
     """Transient provider failure eligible for per-case backoff retries (429, 5xx, timeout)."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after_sec: float | None = None,
+    ) -> None:
+        super().__init__(message, status_code=status_code)
+        self.retry_after_sec = retry_after_sec
+
 
 @dataclass(frozen=True)
 class ProviderResult:

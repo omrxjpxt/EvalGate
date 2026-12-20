@@ -27,6 +27,7 @@ export interface SideResult {
   latencyMs: number;
   costUsd: number;
   judgeScore: number;
+  judgeSource?: "llm" | "heuristic";
   judgeRationale: string;
   schemaValid: boolean;
   schemaErrors: SchemaValidationError[];

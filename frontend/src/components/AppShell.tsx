@@ -91,11 +91,12 @@ const FALLBACK_PROVIDERS: ProviderStatusItem[] = [
     allowLocalTargets: false,
     missingEnvHint: "Set GEMINI_API_KEY in backend .env.",
     defaultBaseUrl: null,
-    defaultModel: "gemini-2.0-flash",
+    defaultModel: "gemini-3.5-flash-lite",
     supportedModels: [
-      "gemini-2.0-flash",
-      "gemini-1.5-pro",
-      "gemini-2.0-pro-exp",
+      "gemini-3.5-flash-lite",
+      "gemini-helium",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
     ],
   },
   {
@@ -163,6 +164,7 @@ function AppShellInner({
   const [evalProvider, setEvalProvider] = useState<ProviderId>("mock-deterministic");
   const [evalBranch, setEvalBranch] = useState(projectMeta.defaultBranch || "main");
   const [evalModel, setEvalModel] = useState("mock-deterministic");
+  const [evalCustomGeminiModel, setEvalCustomGeminiModel] = useState(false);
   const [evalBaseUrl, setEvalBaseUrl] = useState("https://api.openai.com/v1");
   const [evalTargetUrl, setEvalTargetUrl] = useState("");
   const [evalChunking, setEvalChunking] = useState("");
@@ -224,14 +226,18 @@ function AppShellInner({
       setLaunchError(null);
       if (nextId === "mock-deterministic") {
         setEvalModel("mock-deterministic");
+        setEvalCustomGeminiModel(false);
       } else if (nextId === "gemini") {
-        setEvalModel(meta?.defaultModel ?? "gemini-2.0-flash");
+        setEvalCustomGeminiModel(false);
+        setEvalModel(meta?.defaultModel ?? "gemini-3.5-flash-lite");
       } else if (nextId === "openai-compatible") {
+        setEvalCustomGeminiModel(false);
         setEvalModel(meta?.defaultModel ?? "gpt-4o-mini");
         if (meta?.defaultBaseUrl) {
           setEvalBaseUrl(meta.defaultBaseUrl);
         }
       } else if (nextId === "http-endpoint") {
+        setEvalCustomGeminiModel(false);
         setEvalModel(meta?.defaultModel ?? "http-target");
       }
     },
@@ -524,6 +530,7 @@ function AppShellInner({
     if (!evalBranch.trim()) return false;
     if (evalProvider === "http-endpoint" && !evalTargetUrl.trim()) return false;
     if (evalProvider === "openai-compatible" && !evalModel.trim()) return false;
+    if (evalProvider === "gemini" && !evalModel.trim()) return false;
     return true;
   }, [
     activeProviderMeta.configured,
@@ -1117,27 +1124,62 @@ function AppShellInner({
               ) : null}
 
               {evalProvider === "gemini" ? (
-                <div className="space-y-1.5">
-                  <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                    Candidate Model
-                  </label>
-                  <MonochromeSelect
-                    ariaLabel="Candidate Model"
-                    value={evalModel}
-                    onChange={setEvalModel}
-                    mono
-                    fullWidth
-                    size="md"
-                    options={(
-                      activeProviderMeta.supportedModels.length > 0
-                        ? activeProviderMeta.supportedModels
-                        : [
-                            "gemini-2.0-flash",
-                            "gemini-1.5-pro",
-                            "gemini-2.0-pro-exp",
-                          ]
-                    ).map((m) => ({ value: m, label: m }))}
-                  />
+                <div className="space-y-2.5">
+                  <div className="space-y-1.5">
+                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      Candidate Model
+                    </label>
+                    <MonochromeSelect
+                      ariaLabel="Candidate Model"
+                      value={evalCustomGeminiModel ? "__custom__" : evalModel}
+                      onChange={(val) => {
+                        if (val === "__custom__") {
+                          setEvalCustomGeminiModel(true);
+                          setEvalModel("");
+                        } else {
+                          setEvalCustomGeminiModel(false);
+                          setEvalModel(val);
+                        }
+                      }}
+                      mono
+                      fullWidth
+                      size="md"
+                      options={[
+                        ...(activeProviderMeta.supportedModels.length > 0
+                          ? activeProviderMeta.supportedModels
+                          : [
+                              "gemini-3.5-flash-lite",
+                              "gemini-helium",
+                              "gemini-3.8-flash",
+                              "gemini-4-hydrogen",
+                            ]
+                        ).map((m) => ({ value: m, label: m })),
+                        {
+                          value: "__custom__",
+                          label: "Custom model ID…",
+                        },
+                      ]}
+                    />
+                  </div>
+                  {evalCustomGeminiModel ? (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="eval-gemini-custom-model"
+                        className="block text-[12.5px] font-semibold text-[var(--ink)]"
+                      >
+                        Custom Gemini Model ID
+                      </label>
+                      <input
+                        id="eval-gemini-custom-model"
+                        type="text"
+                        required
+                        value={evalModel}
+                        onChange={(e) => setEvalModel(e.target.value)}
+                        placeholder="e.g. gemini-4-neon, gemini-4-carbon"
+                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                      />
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 

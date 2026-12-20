@@ -170,6 +170,10 @@ class EvalResult(Base):
             name="eval_results_diff_status_check",
         ),
         CheckConstraint("verdict IN ('PASS', 'FAIL')", name="eval_results_verdict_check"),
+        CheckConstraint(
+            "judge_source IN ('llm', 'heuristic')",
+            name="eval_results_judge_source_check",
+        ),
         CheckConstraint("latency_ms >= 0", name="eval_results_latency_nonneg"),
         CheckConstraint("judge_score BETWEEN 1.00 AND 5.00", name="eval_results_judge_score_range"),
         Index("idx_eval_results_run_diff", "eval_run_id", "diff_status"),
@@ -200,6 +204,9 @@ class EvalResult(Base):
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     cost_usd: Mapped[float] = mapped_column(Numeric(10, 4), nullable=False, default=0.0)
     judge_score: Mapped[float] = mapped_column(Numeric(3, 2), nullable=False)
+    judge_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="heuristic", server_default="heuristic"
+    )
     judge_rationale: Mapped[str] = mapped_column(Text, nullable=False)
     schema_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     schema_errors: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)

@@ -913,9 +913,22 @@ export function RunDiffInspector({
                         <span className="m">Cost </span>
                         <b>${activeBaseline.costUsd.toFixed(4)}</b>
                       </span>
-                      <span>
-                        <span className="m">Judge </span>
-                        <b>{activeBaseline.judgeScore.toFixed(1)}/5.0</b>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>
+                          <span className="m">Judge </span>
+                          <b>{activeBaseline.judgeScore.toFixed(1)}/5.0</b>
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-1.5 py-[1px] rounded-full text-[10.5px] font-semibold whitespace-nowrap ${
+                            activeBaseline.judgeSource === "llm"
+                              ? "PASS"
+                              : "NEUTRAL"
+                          }`}
+                        >
+                          {activeBaseline.judgeSource === "llm"
+                            ? "LLM Judge"
+                            : "Heuristic"}
+                        </span>
                       </span>
                       <span>
                         <span className="m">Schema </span>
@@ -985,24 +998,37 @@ export function RunDiffInspector({
                           ) : null}
                         </span>
 
-                        <span>
-                          <span className="m">Judge </span>
-                          <b>
-                            {activeCase.candidate.judgeScore.toFixed(1)}/5.0
-                          </b>
-                          {scoreDelta !== null ? (
-                            <span
-                              className={`ml-1 font-medium ${
-                                scoreDelta < -0.5
-                                  ? "bad"
-                                  : scoreDelta > 0.5
-                                    ? "ok"
-                                    : "m"
-                              }`}
-                            >
-                              ({formatSigned(scoreDelta, "", 1)})
-                            </span>
-                          ) : null}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            <span className="m">Judge </span>
+                            <b>
+                              {activeCase.candidate.judgeScore.toFixed(1)}/5.0
+                            </b>
+                            {scoreDelta !== null ? (
+                              <span
+                                className={`ml-1 font-medium ${
+                                  scoreDelta < -0.5
+                                    ? "bad"
+                                    : scoreDelta > 0.5
+                                      ? "ok"
+                                      : "m"
+                                }`}
+                              >
+                                ({formatSigned(scoreDelta, "", 1)})
+                              </span>
+                            ) : null}
+                          </span>
+                          <span
+                            className={`inline-flex items-center px-1.5 py-[1px] rounded-full text-[10.5px] font-semibold whitespace-nowrap ${
+                              activeCase.candidate.judgeSource === "llm"
+                                ? "PASS"
+                                : "NEUTRAL"
+                            }`}
+                          >
+                            {activeCase.candidate.judgeSource === "llm"
+                              ? "LLM Judge"
+                              : "Heuristic"}
+                          </span>
                         </span>
 
                         <span>
@@ -1249,15 +1275,41 @@ export function RunDiffInspector({
                   <span className="font-semibold text-[var(--ink)]">
                     Judge rationale:{" "}
                   </span>
-                  {activeBaseline
-                    ? activeBaseline.judgeRationale
-                    : "Available once a passing baseline exists."}
+                  {activeBaseline ? (
+                    <>
+                      <span
+                        className={`inline-flex items-center px-1.5 py-[1px] mr-1.5 rounded-full text-[10.5px] font-semibold align-middle ${
+                          activeBaseline.judgeSource === "llm"
+                            ? "PASS"
+                            : "NEUTRAL"
+                        }`}
+                      >
+                        {activeBaseline.judgeSource === "llm"
+                          ? "LLM Judge"
+                          : "Heuristic"}
+                      </span>
+                      {activeBaseline.judgeRationale}
+                    </>
+                  ) : (
+                    "Available once a passing baseline exists."
+                  )}
                 </div>
 
                 {/* ROW 4 RIGHT: CANDIDATE JUDGE RATIONALE */}
                 <div className="order-8 xl:order-none px-5 py-3.5 bg-[color-mix(in_srgb,var(--mut)_3%,transparent)] text-[13px] text-[var(--mut)] min-w-0">
                   <span className="font-semibold text-[var(--ink)]">
                     Judge rationale:{" "}
+                  </span>
+                  <span
+                    className={`inline-flex items-center px-1.5 py-[1px] mr-1.5 rounded-full text-[10.5px] font-semibold align-middle ${
+                      activeCase.candidate.judgeSource === "llm"
+                        ? "PASS"
+                        : "NEUTRAL"
+                    }`}
+                  >
+                    {activeCase.candidate.judgeSource === "llm"
+                      ? "LLM Judge"
+                      : "Heuristic"}
                   </span>
                   {activeCase.candidate.judgeRationale}
                 </div>

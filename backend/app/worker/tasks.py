@@ -30,6 +30,7 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.5, 2.0, 5.0)
 MAX_CASE_TRIES = 4
+MAX_RETRY_WAIT_SEC = 30.0
 
 
 def run_events_channel(run_id: uuid.UUID | str) -> str:
@@ -96,9 +97,14 @@ async def _execute_with_per_case_retries(
             last_err = redact_secrets(str(exc))
             if attempt + 1 >= MAX_CASE_TRIES:
                 break
-            base_delay = retry_delays[min(attempt, len(retry_delays) - 1)]
-            jitter = base_delay * (0.2 * random.random()) if base_delay > 0 else 0.0
-            await asyncio.sleep(base_delay + jitter)
+            if exc.retry_after_sec is not None:
+                bounded_wait = min(MAX_RETRY_WAIT_SEC, max(0.0, exc.retry_after_sec))
+                jitter = 0.25 * random.random() if bounded_wait > 0 else 0.0
+                await asyncio.sleep(bounded_wait + jitter)
+            else:
+                base_delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                jitter = base_delay * (0.2 * random.random()) if base_delay > 0 else 0.0
+                await asyncio.sleep(base_delay + jitter)
         except ProviderError as exc:
             return False, None, redact_secrets(str(exc))
     return False, None, last_err or "Provider exhausted retry budget"
@@ -175,7 +181,9 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
             run_snapshot = run
 
         pending_cases = [tc for tc in test_cases if tc.id not in existing_case_ids]
-        semaphore = asyncio.Semaphore(max(1, settings.case_concurrency))
+        # Pace Gemini requests sequentially to respect free-tier RPM ceilings.
+        concurrency = 1 if run_snapshot.provider == "gemini" else max(1, settings.case_concurrency)
+        semaphore = asyncio.Semaphore(concurrency)
         db_lock = asyncio.Lock()
 
         async def _run_case(tc: TestCase) -> None:
@@ -222,6 +230,7 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                         "latency_ms": prov_res.latency_ms,
                         "cost_usd": prov_res.cost_usd,
                         "judge_score": outcome.judge_score,
+                        "judge_source": outcome.judge_source,
                         "judge_rationale": outcome.judge_rationale,
                         "schema_valid": outcome.schema_valid,
                         "schema_errors": outcome.schema_errors,
@@ -250,6 +259,7 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                         "latency_ms": 0,
                         "cost_usd": 0.0,
                         "judge_score": 1.0,
+                        "judge_source": "heuristic",
                         "judge_rationale": f"Provider failed after retries: {safe_err}",
                         "schema_valid": True,
                         "schema_errors": [],

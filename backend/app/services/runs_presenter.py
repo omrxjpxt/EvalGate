@@ -150,6 +150,9 @@ def result_to_side_dto(res: EvalResult) -> SideResultDTO:
         latency_ms=res.latency_ms,
         cost_usd=float(res.cost_usd),
         judge_score=float(res.judge_score),
+        judge_source=(
+            "llm" if getattr(res, "judge_source", "heuristic") == "llm" else "heuristic"
+        ),
         judge_rationale=res.judge_rationale,
         schema_valid=res.schema_valid,
         schema_errors=schema_errs,

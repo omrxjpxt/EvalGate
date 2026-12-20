@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -10,6 +11,12 @@ import jsonschema
 
 from app.core.config import get_settings
 from app.core.redaction import redact_secrets
+from app.providers.gemini import (
+    _SAFE_GEMINI_MODEL_RE,
+    DEFAULT_GEMINI_MODEL,
+    extract_gemini_text,
+    parse_retry_after_seconds,
+)
 
 _REPO_PATH_RE = re.compile(
     r"\b(?:src|migrations|tests|app)/[A-Za-z0-9_\-/]+(?:\.[A-Za-z0-9_\-]+)*\.[A-Za-z]{1,5}\b"
@@ -37,6 +44,7 @@ class CaseGradingOutcome:
     schema_errors: list[dict[str, str]]
     citation_grounded: bool
     output: str
+    judge_source: Literal["llm", "heuristic"] = "heuristic"
 
 
 def _json_path_str(path_parts: list[Any], missing_key: str | None = None) -> str:
@@ -223,34 +231,66 @@ def check_grounded_citations(
     return grounded, coverage
 
 
+def _parse_judge_json(raw_text: str) -> dict[str, Any] | None:
+    """Parse judge JSON directly, after unwrapping markdown fences, or from outer braces."""
+    trimmed = raw_text.strip()
+    if not trimmed:
+        return None
+    candidates: list[str] = [trimmed]
+    unwrapped = _extract_markdown_fence(trimmed)
+    if unwrapped is not None:
+        candidates.insert(0, unwrapped)
+    first_brace = trimmed.find("{")
+    last_brace = trimmed.rfind("}")
+    if 0 <= first_brace < last_brace:
+        candidates.append(trimmed[first_brace : last_brace + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict) and "score" in parsed:
+                return parsed
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
 async def _live_judge_score(
     *,
     question: str,
     expected_facts: list[str],
     rubric: str,
     output: str,
+    client: httpx.AsyncClient | None = None,
 ) -> tuple[float, str] | None:
-    """Optional live judge call when Gemini key is present; returns None cleanly if unavailable."""
+    """Optional live Gemini judge call; returns None cleanly if unconfigured or unavailable."""
     settings = get_settings()
     api_key = settings.gemini_api_key.get_secret_value().strip()
     if not api_key:
         return None
 
+    judge_model = settings.evalgate_judge_model.strip() or DEFAULT_GEMINI_MODEL
+    if not _SAFE_GEMINI_MODEL_RE.match(judge_model) or ".." in judge_model:
+        return None
+
     prompt = (
         "Grade the candidate answer from 1.0 to 5.0 against the rubric and expected facts.\n"
-        'Return strict JSON: {"score": 4.5, "rationale": "one short sentence"}\n'
+        "Return strict JSON with no markdown fences: "
+        '{"score": 4.5, "rationale": "one short sentence"}\n'
         f"Question: {question}\n"
         f"Expected facts: {json.dumps(expected_facts)}\n"
         f"Rubric: {rubric}\n"
         f"Candidate output:\n{output[:3000]}"
     )
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{judge_model}:generateContent"
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0, connect=5.0),
+        follow_redirects=False,
+    )
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(12.0, connect=4.0),
-            follow_redirects=False,
-        ) as client:
-            resp = await client.post(
+        resp: httpx.Response | None = None
+        for attempt in range(2):
+            resp = await http_client.post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json={
@@ -260,17 +300,30 @@ async def _live_judge_score(
                         "responseMimeType": "application/json",
                     },
                 },
+                follow_redirects=False,
             )
-        if resp.status_code != 200:
+            if resp.status_code == 429 and attempt == 0:
+                delay = parse_retry_after_seconds(resp.headers.get("Retry-After"), cap_sec=15.0)
+                await asyncio.sleep(delay if delay is not None else 1.5)
+                continue
+            break
+        if resp is None or resp.status_code != 200:
             return None
         data = resp.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
+        if not isinstance(data, dict):
+            return None
+        text = extract_gemini_text(data)
+        parsed = _parse_judge_json(text)
+        if parsed is None:
+            return None
         score = min(5.0, max(1.0, round(float(parsed["score"]), 2)))
         rationale = redact_secrets(str(parsed.get("rationale", "Rubric graded.")))
         return score, rationale
     except Exception:
         return None
+    finally:
+        if owns_client:
+            await http_client.aclose()
 
 
 async def grade_case(
@@ -351,4 +404,5 @@ async def grade_case(
         schema_errors=schema_errors,
         citation_grounded=citation_grounded,
         output=sanitized_output,
+        judge_source="llm" if used_live_judge else "heuristic",
     )

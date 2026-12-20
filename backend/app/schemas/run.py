@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from app.providers.gemini import DEFAULT_GEMINI_MODEL
 from app.schemas.common import CamelModel
 from app.schemas.suite import TestCaseCategory
 
@@ -15,6 +16,7 @@ ProviderName = Literal["gemini", "openai-compatible", "mock-deterministic", "htt
 RunVerdict = Literal["PASS", "FAIL", "RUNNING", "CANCELLED"]
 CaseDiffStatus = Literal["REGRESSED", "IMPROVED", "PASS", "FAIL"]
 SideVerdict = Literal["PASS", "FAIL"]
+JudgeSource = Literal["llm", "heuristic"]
 CaseWeight = Literal["Critical", "Standard"]
 
 
@@ -32,6 +34,7 @@ class SideResultDTO(CamelModel):
     latency_ms: int
     cost_usd: float
     judge_score: float
+    judge_source: JudgeSource = "heuristic"
     judge_rationale: str
     schema_valid: bool
     schema_errors: list[SchemaValidationErrorDTO] = Field(default_factory=list)
@@ -144,7 +147,7 @@ class CreateEvalRunRequest(CamelModel):
     suite_name: str | None = Field(default=None, max_length=120)
     suite_version: str | None = Field(default=None, max_length=32)
     provider: ProviderName | None = None
-    model: str = Field(default="gemini-2.0-flash", min_length=1, max_length=120)
+    model: str = Field(default=DEFAULT_GEMINI_MODEL, min_length=1, max_length=120)
     chunking: str = Field(default="default", min_length=1, max_length=80)
     config_variant: str | None = Field(default=None, min_length=1, max_length=80)
     target_url: str | None = Field(default=None, max_length=2048)

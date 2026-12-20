@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -14,11 +16,106 @@ from app.providers.base import ProviderError, ProviderResult, RetryableProviderE
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 _SAFE_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,119}$")
 
+MAX_RETRY_AFTER_SEC = 30.0
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-helium",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+)
 
-def _estimate_gemini_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    if "flash" in model.lower():
-        return round((prompt_tokens * 0.0000001) + (completion_tokens * 0.0000004), 4)
-    return round((prompt_tokens * 0.00000125) + (completion_tokens * 0.000005), 4)
+# Per-1M-token USD pricing: (input_usd_per_1m, output_usd_per_1m)
+GEMINI_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-helium": (1.50, 7.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (4.00, 20.00),
+}
+
+
+def parse_retry_after_seconds(
+    header_value: str | None,
+    *,
+    cap_sec: float = MAX_RETRY_AFTER_SEC,
+) -> float | None:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) and clamp to [0, cap_sec]."""
+    if not header_value:
+        return None
+    cleaned = header_value.strip()
+    if not cleaned:
+        return None
+    try:
+        seconds = float(cleaned)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(cleaned)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=UTC)
+            seconds = (target - datetime.now(UTC)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if seconds < 0:
+        return 0.0
+    return min(cap_sec, seconds)
+
+
+def estimate_gemini_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Estimate USD cost using per-1M-token rates (rounded to Numeric(10, 4))."""
+    lowered = model.strip().lower()
+    rates = GEMINI_PRICING_PER_1M.get(lowered)
+    if rates is None:
+        if "flash-lite" in lowered:
+            rates = (0.30, 2.50)
+        elif "flash" in lowered:
+            rates = (0.75, 3.75)
+        elif "neon" in lowered:
+            rates = (3.00, 15.00)
+        elif "carbon" in lowered:
+            rates = (4.00, 20.00)
+        else:
+            rates = (1.50, 7.50)
+    in_rate, out_rate = rates
+    raw_cost = (max(0, prompt_tokens) * in_rate + max(0, completion_tokens) * out_rate) / 1_000_000
+    return round(raw_cost, 4)
+
+
+def extract_gemini_text(data: dict[str, Any]) -> str:
+    """Extract final candidate text while skipping internal thinking parts."""
+    candidates = data.get("candidates") or []
+    if not isinstance(candidates, list) or not candidates:
+        return ""
+    first = candidates[0] if isinstance(candidates[0], dict) else {}
+    raw_content = first.get("content")
+    content = raw_content if isinstance(raw_content, dict) else {}
+    parts = content.get("parts") or []
+    if not isinstance(parts, list):
+        return ""
+    chunks: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("thought") is True:
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            chunks.append(text)
+    return "".join(chunks).strip()
+
+
+def extract_gemini_usage(data: dict[str, Any]) -> tuple[int, int]:
+    """Return (prompt_tokens, completion_tokens_including_thinking) from usageMetadata."""
+    raw_usage = data.get("usageMetadata")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
+    try:
+        prompt_tokens = max(0, int(usage.get("promptTokenCount", 0) or 0))
+        candidates_tokens = max(0, int(usage.get("candidatesTokenCount", 0) or 0))
+        thoughts_tokens = max(0, int(usage.get("thoughtsTokenCount", 0) or 0))
+    except (TypeError, ValueError):
+        return 0, 0
+    return prompt_tokens, candidates_tokens + thoughts_tokens
 
 
 def build_prompt_messages(
@@ -31,7 +128,7 @@ def build_prompt_messages(
     chunking: str,
 ) -> tuple[str, str]:
     system_parts = [
-        f"You are evaluating codebase-ai (chunking strategy: {chunking}).",
+        f"You are an evaluation candidate running under config variant: {chunking}.",
         f"Context hint: {context_hint}.",
         f"Required contract: {contract_type}.",
     ]
@@ -46,7 +143,7 @@ def build_prompt_messages(
 
 
 class GeminiProvider:
-    """Async Google Gemini REST provider with transient error classification."""
+    """Async Google Gemini REST provider with transient error & 429 Retry-After handling."""
 
     def __init__(self, *, client: httpx.AsyncClient | None = None) -> None:
         self._client = client
@@ -115,9 +212,11 @@ class GeminiProvider:
 
         latency_ms = max(1, int((time.monotonic() - start) * 1000))
         if resp.status_code in _RETRYABLE_STATUSES:
+            retry_after = parse_retry_after_seconds(resp.headers.get("Retry-After"))
             raise RetryableProviderError(
                 f"Gemini transient HTTP {resp.status_code}: {redact_secrets(resp.text[:200])}",
                 status_code=resp.status_code,
+                retry_after_sec=retry_after,
             )
         if resp.status_code >= 400:
             raise ProviderError(
@@ -126,18 +225,16 @@ class GeminiProvider:
             )
 
         data = resp.json()
-        candidates = data.get("candidates") or []
-        parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-        output = "".join(str(p.get("text", "")) for p in parts).strip()
-        usage = data.get("usageMetadata") or {}
-        prompt_tokens = int(usage.get("promptTokenCount", 0))
-        completion_tokens = int(usage.get("candidatesTokenCount", 0))
+        if not isinstance(data, dict):
+            raise ProviderError("Gemini endpoint returned unexpected payload type.")
+        output = extract_gemini_text(data)
+        prompt_tokens, completion_tokens = extract_gemini_usage(data)
 
         return ProviderResult(
             output=redact_secrets(output),
             latency_ms=latency_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            cost_usd=_estimate_gemini_cost(model, prompt_tokens, completion_tokens),
+            cost_usd=estimate_gemini_cost(model, prompt_tokens, completion_tokens),
             retrieved_chunks=3,
         )

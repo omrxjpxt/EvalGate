@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     evalgate_allow_demo_mutations: bool = False
 
     gemini_api_key: SecretStr = SecretStr("")
+    evalgate_judge_model: str = "gemini-3.5-flash-lite"
     openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = "https://api.openai.com/v1"
     openai_compatible_api_key: SecretStr = SecretStr("")

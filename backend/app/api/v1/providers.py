@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import require_auth
 from app.core.config import get_settings, redact_url_credentials
 from app.core.security import AuthContext
+from app.providers.gemini import DEFAULT_GEMINI_MODEL, SUPPORTED_GEMINI_MODELS
 from app.schemas.common import CamelModel
 
 router = APIRouter(prefix="/providers", tags=["providers"])
@@ -82,12 +83,8 @@ async def get_providers_status(
                 allow_local_targets=False,
                 missing_env_hint=None if gemini_ready else "Set GEMINI_API_KEY in backend .env.",
                 default_base_url=None,
-                default_model="gemini-2.0-flash",
-                supported_models=[
-                    "gemini-2.0-flash",
-                    "gemini-1.5-pro",
-                    "gemini-2.0-pro-exp",
-                ],
+                default_model=DEFAULT_GEMINI_MODEL,
+                supported_models=list(SUPPORTED_GEMINI_MODELS),
             ),
             ProviderStatusItemDTO(
                 id="mock-deterministic",
