@@ -233,7 +233,17 @@ export function RunDiffInspector({
       improved: comparisons.filter((c) => c.diffStatus === "IMPROVED").length,
       failed: comparisons.filter((c) => c.candidate.verdict === "FAIL").length,
       schemaErrors: comparisons.filter(
-        (c) => c.candidate.schemaErrors.length > 0
+        (c) =>
+          c.candidate.schemaErrors.length > 0 &&
+          !(
+            c.candidate.providerError &&
+            c.candidate.schemaErrors.every(
+              (err) => err.actual === "provider failure"
+            )
+          )
+      ).length,
+      providerErrors: comparisons.filter((c) =>
+        Boolean(c.candidate.providerError)
       ).length,
     };
   }, [comparisons]);
@@ -372,6 +382,9 @@ export function RunDiffInspector({
       <div className="mt-3 flex flex-wrap items-center gap-3.5">
         <h1>{run.label}</h1>
         <StatusPill status={run.verdict} />
+        {run.provider === "mock-deterministic" ? (
+          <StatusPill status="NEUTRAL" label="MOCK" />
+        ) : null}
       </div>
       <p className="m mt-2 text-[17px]">{run.title}</p>
 
@@ -394,6 +407,7 @@ export function RunDiffInspector({
             {run.branch}@{run.commitSha}
           </code>
           <code>{run.model}</code>
+          <span className="m text-[12px] ml-1">Prompt / Config Variant</span>
           <code>{run.chunking}</code>
         </div>
 
@@ -649,7 +663,14 @@ export function RunDiffInspector({
                     <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-[var(--mut)]">
                       <span>{item.category}</span>
                       <div className="flex items-center gap-1.5">
-                        {item.candidate.schemaErrors.length > 0 ? (
+                        {item.candidate.providerError ? (
+                          <>
+                            <span className="bad font-semibold">provider</span>
+                            <span className="m" aria-hidden="true">
+                              ·
+                            </span>
+                          </>
+                        ) : item.candidate.schemaErrors.length > 0 ? (
                           <>
                             <span className="bad font-semibold">schema</span>
                             <span className="m" aria-hidden="true">
@@ -730,22 +751,51 @@ export function RunDiffInspector({
                 </div>
               </div>
 
-              {/* Schema Validation Failures Strip */}
-              {activeCase.candidate.schemaErrors.length > 0 ? (
+              {/* Provider Error Telemetry Strip */}
+              {activeCase.candidate.providerError ? (
+                <div
+                  data-testid="provider-error-callout"
+                  className="px-6 py-4 bg-[var(--badb)] border-b border-[var(--ln)] space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[12px] font-bold text-[var(--bad)]">
+                      Candidate ({run.label}) · Transport / Provider Failure
+                    </span>
+                    <StatusPill status="FAIL" label="Provider Error" />
+                  </div>
+                  <p className="font-mono text-[12px] leading-[1.5] text-[var(--bad)] break-words">
+                    Provider error: {activeCase.candidate.providerError}
+                  </p>
+                  <p className="text-[12px] text-[var(--mut)]">
+                    The provider failed before returning a model output. This is
+                    not a JSON Schema regression from the model.
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Schema Validation Failures Strip (skip legacy synthetic provider-failure entries) */}
+              {(() => {
+                const modelSchemaErrors = activeCase.candidate.providerError
+                  ? activeCase.candidate.schemaErrors.filter(
+                      (err) => err.actual !== "provider failure"
+                    )
+                  : activeCase.candidate.schemaErrors;
+                if (modelSchemaErrors.length === 0) return null;
+                return (
                 <div className="px-6 py-4 bg-[var(--badb)] border-b border-[var(--ln)] space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-bold text-[var(--bad)]">
                       Candidate ({run.label}) · JSON Schema Validation Failures
                     </span>
                     <span className="text-[12px] font-semibold text-[var(--bad)]">
-                      {activeCase.candidate.schemaErrors.length}{" "}
-                      {activeCase.candidate.schemaErrors.length === 1
+                      {modelSchemaErrors.length}{" "}
+                      {modelSchemaErrors.length === 1
                         ? "violation"
                         : "violations"}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-                    {activeCase.candidate.schemaErrors.map((err, idx) => (
+                    {modelSchemaErrors.map((err, idx) => (
                       <div
                         key={`${err.path}-${idx}`}
                         className="border-l-2 border-[var(--bad)] pl-3 text-[12.5px]"
@@ -773,7 +823,8 @@ export function RunDiffInspector({
                     ))}
                   </div>
                 </div>
-              ) : null}
+                );
+              })()}
 
               {/* Synchronized Split Diff Grid */}
               <div className="grid grid-cols-1 xl:grid-cols-2 xl:grid-rows-[auto_auto_1fr_auto]">
@@ -785,7 +836,7 @@ export function RunDiffInspector({
                         Baseline · {run.baselineBranch}
                       </span>
                       {activeBaseline ? (
-                        <code>
+                        <code title="Prompt / Config Variant">
                           {activeBaseline.model} · {activeBaseline.chunking}
                         </code>
                       ) : (
@@ -825,7 +876,7 @@ export function RunDiffInspector({
                       <span className="text-[13px] font-bold text-[var(--ink)]">
                         Candidate · {run.label}
                       </span>
-                      <code>
+                      <code title="Prompt / Config Variant">
                         {activeCase.candidate.model} ·{" "}
                         {activeCase.candidate.chunking}
                       </code>
@@ -956,7 +1007,12 @@ export function RunDiffInspector({
 
                         <span>
                           <span className="m">Schema </span>
-                          {activeCase.candidate.schemaValid ? (
+                          {activeCase.candidate.providerError &&
+                          activeCase.candidate.schemaErrors.every(
+                            (err) => err.actual === "provider failure"
+                          ) ? (
+                            <b className="m">Skipped</b>
+                          ) : activeCase.candidate.schemaValid ? (
                             <b className="ok">Valid</b>
                           ) : (
                             <b className="bad">

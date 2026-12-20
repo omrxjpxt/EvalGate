@@ -100,6 +100,13 @@ function getRuleTagsForRun(
       tone: "FAIL",
     });
   }
+  const provErrors = run.providerErrorCount ?? 0;
+  if (provErrors > 0) {
+    tags.push({
+      label: `${provErrors} provider err`,
+      tone: "FAIL",
+    });
+  }
   if (run.schemaErrors > 0) {
     tags.push({
       label: `${run.schemaErrors} schema err`,
@@ -397,17 +404,31 @@ export function RunsExplorer({
                   }}
                   className={`row ${isSelected ? "sel" : ""}`}
                 >
-                  {/* Col 1: Run label + title + sub (model, chunking, schema err) */}
+                  {/* Col 1: Run label + title + sub (model, variant, mock/provider/schema tags) */}
                   <div className="min-w-0">
                     <div>
                       <b>{run.label}</b>{" "}
                       <span className="font-medium">{run.title}</span>
                     </div>
                     <div className="m sub items-center !gap-x-2 !gap-y-1">
-                      <span className="whitespace-nowrap">
+                      <span
+                        className="whitespace-nowrap"
+                        title="Prompt / Config Variant"
+                      >
                         {run.model} · {run.chunking}
                       </span>
-                      {run.schemaErrors > 0 ? (
+                      {run.provider === "mock-deterministic" ? (
+                        <span className="inline-flex items-center px-2 py-[1px] rounded-full text-[10.5px] font-bold tracking-[0.04em] NEUTRAL whitespace-nowrap">
+                          MOCK
+                        </span>
+                      ) : null}
+                      {(run.providerErrorCount ?? 0) > 0 ? (
+                        <span className="inline-flex items-center px-2 py-[1px] rounded-full text-[11px] font-semibold FAIL whitespace-nowrap">
+                          {run.providerErrorCount} provider err
+                        </span>
+                      ) : null}
+                      {run.schemaErrors > 0 &&
+                      (run.providerErrorCount ?? 0) === 0 ? (
                         <span className="inline-flex items-center px-2 py-[1px] rounded-full text-[11px] font-semibold FAIL whitespace-nowrap">
                           {run.schemaErrors} schema err
                         </span>
@@ -467,8 +488,13 @@ export function RunsExplorer({
           {selectedRun ? (
             <div className="det">
               {/* Top .dh */}
-              <div className="dh !gap-1.5">
+              <div className="dh !gap-1.5 flex-wrap">
                 <StatusPill status={selectedRun.verdict} />
+                {selectedRun.provider === "mock-deterministic" ? (
+                  <span className="inline-flex items-center px-2 py-[2px] rounded-full text-[10.5px] font-bold tracking-[0.04em] NEUTRAL shrink-0">
+                    MOCK
+                  </span>
+                ) : null}
                 <span className="m shrink-0" aria-hidden="true">
                   ·
                 </span>
@@ -509,6 +535,11 @@ export function RunsExplorer({
                     · no passing {selectedRun.baselineBranch} baseline yet
                   </span>
                 )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap mt-2 text-[12px]">
+                <span className="m">Prompt / Config Variant</span>
+                <code>{selectedRun.chunking}</code>
               </div>
 
               {/* Reason .chips */}

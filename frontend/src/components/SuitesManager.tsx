@@ -716,12 +716,12 @@ export function SuitesManager({
             className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[3px]"
           />
 
-          <div className="dr-panel">
-            <div className="px-7 py-6 border-b border-[var(--ln)] flex items-start justify-between gap-4">
-              <div>
+          <div className="dr-panel min-w-0 max-w-full overflow-x-hidden">
+            <div className="px-5 sm:px-7 py-5 sm:py-6 border-b border-[var(--ln)] flex items-start justify-between gap-4 min-w-0">
+              <div className="min-w-0 flex-1">
                 <h2
                   id="drawer-title"
-                  className="text-[22px] font-extrabold tracking-[-0.03em] leading-[1.15] text-[var(--ink)]"
+                  className="text-[22px] font-extrabold tracking-[-0.03em] leading-[1.15] text-[var(--ink)] break-words"
                 >
                   Add to Golden Suite ({version})
                 </h2>
@@ -740,7 +740,7 @@ export function SuitesManager({
               </button>
             </div>
 
-            <div className="px-7 pt-5">
+            <div className="px-5 sm:px-7 pt-5 min-w-0">
               <div className="seg w-full grid grid-cols-2">
                 <button
                   type="button"
@@ -764,7 +764,7 @@ export function SuitesManager({
                 onSubmit={handleCreateSingle}
                 className="flex-1 flex flex-col min-h-0"
               >
-                <div className="flex-1 overflow-y-auto px-7 py-5 space-y-4">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-7 py-5 space-y-4 min-w-0">
                   {formError ? (
                     <div className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]">
                       {formError}
@@ -912,7 +912,7 @@ export function SuitesManager({
                   </div>
                 </div>
 
-                <div className="px-7 py-4 border-t border-[var(--ln)] bg-[var(--cd)] flex items-center justify-end gap-2.5 shrink-0">
+                <div className="px-5 sm:px-7 py-4 border-t border-[var(--ln)] bg-[var(--cd)] flex flex-wrap items-center justify-end gap-2.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setDrawerOpen(false)}
@@ -928,21 +928,21 @@ export function SuitesManager({
               </form>
             ) : (
               <div className="flex-1 flex flex-col min-h-0">
-                <div className="flex-1 overflow-y-auto px-7 py-5 space-y-4">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 sm:px-7 py-5 space-y-4 min-w-0">
                   {jsonlServerError ? (
                     <div className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]">
                       {jsonlServerError}
                     </div>
                   ) : null}
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 min-w-0">
                     <span className="text-[13px] font-semibold text-[var(--ink)]">
                       Paste JSONL Rows
                     </span>
                     <button
                       type="button"
                       onClick={() => setJsonlInput(SAMPLE_JSONL)}
-                      className="text-[12.5px] font-medium text-[var(--mut)] hover:text-[var(--ink)] underline underline-offset-2"
+                      className="text-[12.5px] font-medium text-[var(--mut)] hover:text-[var(--ink)] underline underline-offset-2 whitespace-nowrap shrink-0"
                     >
                       Load 2 sample lines
                     </button>
@@ -989,17 +989,17 @@ export function SuitesManager({
                       {jsonlPreview.parsed.map((item) => (
                         <div
                           key={item.id}
-                          className="flex items-center gap-2 py-1.5 border-t border-[var(--ln)] text-[13px]"
+                          className="flex items-center gap-2 py-1.5 border-t border-[var(--ln)] text-[13px] min-w-0"
                         >
-                          <code>{item.id}</code>
-                          <span className="truncate">{item.title}</span>
+                          <code className="shrink-0">{item.id}</code>
+                          <span className="min-w-0 truncate">{item.title}</span>
                         </div>
                       ))}
                     </div>
                   ) : null}
                 </div>
 
-                <div className="px-7 py-4 border-t border-[var(--ln)] bg-[var(--cd)] flex items-center justify-end gap-2.5 shrink-0">
+                <div className="px-5 sm:px-7 py-4 border-t border-[var(--ln)] bg-[var(--cd)] flex flex-wrap items-center justify-end gap-2.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setDrawerOpen(false)}

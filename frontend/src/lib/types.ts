@@ -30,6 +30,7 @@ export interface SideResult {
   judgeRationale: string;
   schemaValid: boolean;
   schemaErrors: SchemaValidationError[];
+  providerError?: string | null;
   output: string;
   retrievedChunks: number;
   promptTokens: number;
@@ -73,6 +74,7 @@ export interface EvalRun {
   baselineRunId: string | null;
   baselineBranch: string;
   baselineSha: string;
+  provider?: ProviderId | string;
   model: string;
   chunking: string;
   suiteVersion: string;
@@ -89,6 +91,7 @@ export interface EvalRun {
   costDeltaPct: number | null;
   avgJudgeScore: number;
   schemaErrors: number;
+  providerErrorCount?: number;
   ungroundedCitationCount?: number;
   verdict: RunVerdict;
   supersededByRunId?: string | null;
@@ -256,5 +259,6 @@ export interface CreateEvalRunPayload {
     | null;
   model: string;
   chunking: string;
+  configVariant?: string | null;
   targetUrl?: string | null;
 }

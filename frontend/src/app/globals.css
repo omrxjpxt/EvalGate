@@ -536,7 +536,8 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(500px, 100%);
+    width: min(500px, 100vw);
+    max-width: 100%;
     background: var(--cd);
     border-left: 1px solid var(--ln);
     border-radius: 24px 0 0 24px;

@@ -32,6 +32,18 @@ def redact_secrets(text: str) -> str:
     return cleaned
 
 
+MAX_PROVIDER_ERROR_LENGTH = 512
+
+
+def sanitize_provider_error(text: str, *, max_length: int = MAX_PROVIDER_ERROR_LENGTH) -> str:
+    """Redact secrets before collapsing whitespace and bounding length for DB/UI telemetry."""
+    redacted = redact_secrets(text)
+    collapsed = re.sub(r"\s+", " ", redacted).strip()
+    if len(collapsed) <= max_length:
+        return collapsed
+    return collapsed[: max_length - 1].rstrip() + "…"
+
+
 def redact_value(value: Any) -> Any:
     """Recursively sanitize nested dicts/lists/tuples prior to structured log emission."""
     if isinstance(value, str):

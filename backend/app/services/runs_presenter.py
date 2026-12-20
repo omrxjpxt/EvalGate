@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import inspect as sa_inspect
 
+from app.core.redaction import sanitize_provider_error
 from app.models.eval import EvalResult, EvalRun
 from app.models.suite import TestCase
 from app.schemas.run import (
@@ -50,10 +51,26 @@ def run_id_or_slug(run: EvalRun) -> str:
     return run.slug if run.slug else str(run.id)
 
 
+_LEGACY_PROVIDER_ERROR_PREFIX = "Provider failed after retries: "
+
+
+def extract_provider_error(res: EvalResult) -> str | None:
+    """Return bounded, redacted provider error for current and pre-migration failed rows."""
+    if res.provider_error:
+        return sanitize_provider_error(res.provider_error)
+    rationale = res.judge_rationale or ""
+    if rationale.startswith(_LEGACY_PROVIDER_ERROR_PREFIX):
+        suffix = rationale[len(_LEGACY_PROVIDER_ERROR_PREFIX) :].strip()
+        if suffix:
+            return sanitize_provider_error(suffix)
+    return None
+
+
 def run_to_dto(
     run: EvalRun,
     baseline_identifier: str | None = None,
     superseded_identifier: str | None = None,
+    provider_error_count: int = 0,
 ) -> EvalRunDTO:
     unloaded = sa_inspect(run).unloaded
 
@@ -82,6 +99,7 @@ def run_to_dto(
         baseline_run_id=base_id,
         baseline_branch=run.baseline_branch,
         baseline_sha=run.baseline_sha,
+        provider=run.provider,
         model=run.model,
         chunking=run.chunking,
         suite_version=run.suite_version,
@@ -98,6 +116,7 @@ def run_to_dto(
         cost_delta_pct=float(run.cost_delta_pct) if run.cost_delta_pct is not None else None,
         avg_judge_score=float(run.avg_judge_score),
         schema_errors=run.schema_errors,
+        provider_error_count=provider_error_count,
         ungrounded_citation_count=run.ungrounded_citation_count,
         verdict=run.verdict,  # type: ignore[arg-type]
         superseded_by_run_id=sup_id,
@@ -134,6 +153,7 @@ def result_to_side_dto(res: EvalResult) -> SideResultDTO:
         judge_rationale=res.judge_rationale,
         schema_valid=res.schema_valid,
         schema_errors=schema_errs,
+        provider_error=extract_provider_error(res),
         output=res.output,
         retrieved_chunks=res.retrieved_chunks,
         prompt_tokens=res.prompt_tokens,
@@ -171,6 +191,11 @@ def build_outcome_track(
 
 
 def _short_failure_reason(res: EvalResult) -> str:
+    prov_err = extract_provider_error(res)
+    if prov_err:
+        first_part = prov_err.split(".")[0].strip()
+        short = f"{first_part[:17]}…" if len(first_part) > 18 else first_part
+        return f"Provider: {short}"
     if res.schema_errors:
         path = str(res.schema_errors[0].get("path", "$"))
         clean = path.removeprefix("$.")

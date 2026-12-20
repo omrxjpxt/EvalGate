@@ -203,6 +203,7 @@ class EvalResult(Base):
     judge_rationale: Mapped[str] = mapped_column(Text, nullable=False)
     schema_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     schema_errors: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    provider_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
     citation_grounded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     output: Mapped[str] = mapped_column(Text, nullable=False)
     retrieved_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

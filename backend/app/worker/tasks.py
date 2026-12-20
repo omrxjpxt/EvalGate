@@ -15,7 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
-from app.core.redaction import redact_secrets
+from app.core.redaction import redact_secrets, sanitize_provider_error
 from app.db.session import AsyncSessionLocal
 from app.models.eval import EvalResult, EvalRun
 from app.models.project import GatePolicy, Project
@@ -225,6 +225,7 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                         "judge_rationale": outcome.judge_rationale,
                         "schema_valid": outcome.schema_valid,
                         "schema_errors": outcome.schema_errors,
+                        "provider_error": None,
                         "citation_grounded": outcome.citation_grounded,
                         "output": outcome.output,
                         "retrieved_chunks": prov_res.retrieved_chunks,
@@ -236,19 +237,7 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                     tick_status = diff_status
                 else:
                     diff_status = classify_case_diff(base_verdict, "FAIL")
-                    safe_err = redact_secrets(err_msg or "Provider failed after retries")
-                    schema_errs = (
-                        [
-                            {
-                                "path": "$",
-                                "expected": "valid provider completion",
-                                "actual": "provider failure",
-                                "message": safe_err,
-                            }
-                        ]
-                        if tc.contract_type == "JSON Schema"
-                        else []
-                    )
+                    safe_err = sanitize_provider_error(err_msg or "Provider failed after retries")
                     values = {
                         "eval_run_id": run_uuid,
                         "test_case_id": tc.id,
@@ -262,8 +251,9 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                         "cost_usd": 0.0,
                         "judge_score": 1.0,
                         "judge_rationale": f"Provider failed after retries: {safe_err}",
-                        "schema_valid": tc.contract_type != "JSON Schema",
-                        "schema_errors": schema_errs,
+                        "schema_valid": True,
+                        "schema_errors": [],
+                        "provider_error": safe_err,
                         "citation_grounded": False,
                         "output": "",
                         "retrieved_chunks": 0,

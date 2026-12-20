@@ -165,7 +165,7 @@ function AppShellInner({
   const [evalModel, setEvalModel] = useState("mock-deterministic");
   const [evalBaseUrl, setEvalBaseUrl] = useState("https://api.openai.com/v1");
   const [evalTargetUrl, setEvalTargetUrl] = useState("");
-  const [evalChunking, setEvalChunking] = useState("regex-512");
+  const [evalChunking, setEvalChunking] = useState("");
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
@@ -552,11 +552,13 @@ function AppShellInner({
         ? "mock-deterministic"
         : evalModel.trim() || activeProviderMeta.defaultModel || "default";
 
+    const variantToSend = evalChunking.trim() || "default";
+
     const res = await evalCtx.launchEvalRun({
       branch: evalBranch.trim() || projectMeta.defaultBranch,
       provider: evalProvider,
       model: modelToSend,
-      chunking: evalChunking,
+      chunking: variantToSend,
       targetUrl,
     });
     setLaunching(false);
@@ -671,8 +673,15 @@ function AppShellInner({
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[13px] font-semibold text-[var(--ink)] truncate">
-                          {proj.slug}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                            {proj.slug}
+                          </span>
+                          {proj.slug === "acme/codebase-ai" ? (
+                            <span className="inline-flex items-center px-1.5 py-[1px] rounded-full text-[10px] font-semibold tracking-[0.02em] NEUTRAL shrink-0">
+                              Sandbox
+                            </span>
+                          ) : null}
                         </div>
                         <div className="text-[11.5px] text-[var(--mut)] tabular-nums">
                           {proj.runCount}{" "}
@@ -1041,41 +1050,21 @@ function AppShellInner({
                         : "Public HTTPS only (SSRF-pinned). Set EVALGATE_ALLOW_LOCAL_TARGETS=true in dev for localhost."}
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="eval-http-model"
-                        className="block text-[13px] font-semibold text-[var(--ink)]"
-                      >
-                        Model Label
-                      </label>
-                      <input
-                        id="eval-http-model"
-                        type="text"
-                        value={evalModel}
-                        onChange={(e) => setEvalModel(e.target.value)}
-                        placeholder="http-target"
-                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)]"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                        Chunking Strategy
-                      </label>
-                      <MonochromeSelect
-                        ariaLabel="Chunking Strategy"
-                        value={evalChunking}
-                        onChange={setEvalChunking}
-                        mono
-                        fullWidth
-                        size="md"
-                        options={[
-                          { value: "ast-treesitter", label: "ast-treesitter" },
-                          { value: "regex-512", label: "regex-512" },
-                          { value: "custom", label: "custom" },
-                        ]}
-                      />
-                    </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="eval-http-model"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
+                      Model Label
+                    </label>
+                    <input
+                      id="eval-http-model"
+                      type="text"
+                      value={evalModel}
+                      onChange={(e) => setEvalModel(e.target.value)}
+                      placeholder="http-target"
+                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)]"
+                    />
                   </div>
                 </div>
               ) : null}
@@ -1107,126 +1096,91 @@ function AppShellInner({
                         : "Supports HTTPS OpenAI, Groq, OpenRouter, or vLLM gateways (SSRF-pinned)."}
                     </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="eval-openai-model"
-                        className="block text-[13px] font-semibold text-[var(--ink)]"
-                      >
-                        Model
-                      </label>
-                      <input
-                        id="eval-openai-model"
-                        type="text"
-                        required
-                        value={evalModel}
-                        onChange={(e) => setEvalModel(e.target.value)}
-                        placeholder="gpt-4o-mini"
-                        className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                        Chunking Strategy
-                      </label>
-                      <MonochromeSelect
-                        ariaLabel="Chunking Strategy"
-                        value={evalChunking}
-                        onChange={setEvalChunking}
-                        mono
-                        fullWidth
-                        size="md"
-                        options={[
-                          { value: "ast-treesitter", label: "ast-treesitter" },
-                          { value: "regex-512", label: "regex-512" },
-                        ]}
-                      />
-                    </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="eval-openai-model"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
+                      Model
+                    </label>
+                    <input
+                      id="eval-openai-model"
+                      type="text"
+                      required
+                      value={evalModel}
+                      onChange={(e) => setEvalModel(e.target.value)}
+                      placeholder="gpt-4o-mini"
+                      className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                    />
                   </div>
                 </div>
               ) : null}
 
               {evalProvider === "gemini" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                      Candidate Model
-                    </label>
-                    <MonochromeSelect
-                      ariaLabel="Candidate Model"
-                      value={evalModel}
-                      onChange={setEvalModel}
-                      mono
-                      fullWidth
-                      size="md"
-                      options={(
-                        activeProviderMeta.supportedModels.length > 0
-                          ? activeProviderMeta.supportedModels
-                          : [
-                              "gemini-2.0-flash",
-                              "gemini-1.5-pro",
-                              "gemini-2.0-pro-exp",
-                            ]
-                      ).map((m) => ({ value: m, label: m }))}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                      Chunking Strategy
-                    </label>
-                    <MonochromeSelect
-                      ariaLabel="Chunking Strategy"
-                      value={evalChunking}
-                      onChange={setEvalChunking}
-                      mono
-                      fullWidth
-                      size="md"
-                      options={[
-                        { value: "ast-treesitter", label: "ast-treesitter" },
-                        { value: "regex-512", label: "regex-512" },
-                      ]}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {evalProvider === "mock-deterministic" ? (
                 <div className="space-y-1.5">
                   <label className="block text-[13px] font-semibold text-[var(--ink)]">
-                    Chunking Strategy
+                    Candidate Model
                   </label>
                   <MonochromeSelect
-                    ariaLabel="Chunking Strategy"
-                    value={evalChunking}
-                    onChange={setEvalChunking}
+                    ariaLabel="Candidate Model"
+                    value={evalModel}
+                    onChange={setEvalModel}
                     mono
                     fullWidth
                     size="md"
-                    options={[
-                      { value: "regex-512", label: "regex-512" },
-                      { value: "ast-treesitter", label: "ast-treesitter" },
-                    ]}
+                    options={(
+                      activeProviderMeta.supportedModels.length > 0
+                        ? activeProviderMeta.supportedModels
+                        : [
+                            "gemini-2.0-flash",
+                            "gemini-1.5-pro",
+                            "gemini-2.0-pro-exp",
+                          ]
+                    ).map((m) => ({ value: m, label: m }))}
                   />
                 </div>
               ) : null}
 
-              {/* Target Branch Input */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="eval-branch"
-                  className="block text-[13px] font-semibold text-[var(--ink)]"
-                >
-                  Target Branch / Ref
-                </label>
-                <input
-                  id="eval-branch"
-                  type="text"
-                  required
-                  value={evalBranch}
-                  onChange={(e) => setEvalBranch(e.target.value)}
-                  placeholder={projectMeta.defaultBranch || "main"}
-                  className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
-                />
+              {/* Shared Variant & Branch Inputs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="eval-variant"
+                    className="block text-[13px] font-semibold text-[var(--ink)]"
+                  >
+                    Prompt / Config Variant{" "}
+                    <span className="font-normal text-[var(--mut)]">
+                      (optional)
+                    </span>
+                  </label>
+                  <input
+                    id="eval-variant"
+                    type="text"
+                    maxLength={80}
+                    value={evalChunking}
+                    onChange={(e) => setEvalChunking(e.target.value)}
+                    placeholder="e.g. prompt-v2, ast-treesitter, temp-0.2"
+                    className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="eval-branch"
+                    className="block text-[13px] font-semibold text-[var(--ink)]"
+                  >
+                    Target Branch / Ref
+                  </label>
+                  <input
+                    id="eval-branch"
+                    type="text"
+                    required
+                    value={evalBranch}
+                    onChange={(e) => setEvalBranch(e.target.value)}
+                    placeholder={projectMeta.defaultBranch || "main"}
+                    className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)]"
+                  />
+                </div>
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-2.5">

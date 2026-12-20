@@ -41,6 +41,7 @@ from app.services.runs_presenter import (
     build_comparisons,
     build_outcome_track,
     build_top_regressions,
+    extract_provider_error,
     format_completed_at,
     run_id_or_slug,
     run_to_dto,
@@ -230,7 +231,8 @@ async def list_runs(
 
         track = build_outcome_track(ordered_tcs, res_by_tc, run.total_cases)
         top_reg = build_top_regressions(run_results, baseline_latencies, limit=3)
-        base_dto = run_to_dto(run)
+        prov_err_count = sum(1 for r in run_results if extract_provider_error(r) is not None)
+        base_dto = run_to_dto(run, provider_error_count=prov_err_count)
         items.append(
             RunListItemDTO(
                 **base_dto.model_dump(),
@@ -321,9 +323,10 @@ async def get_run_detail(
         comparisons = [c for c in comparisons if len(c.candidate.schema_errors) > 0]
 
     baseline_dto = run_to_dto(run.baseline_run) if run.baseline_run is not None else None
+    prov_err_count = sum(1 for r in cand_results if extract_provider_error(r) is not None)
 
     return RunDetailResponse(
-        run=run_to_dto(run),
+        run=run_to_dto(run, provider_error_count=prov_err_count),
         baseline_run=baseline_dto,
         ungrounded_citation_count=run.ungrounded_citation_count,
         outcome_track=outcome_track,
@@ -533,7 +536,7 @@ async def trigger_eval_run(
             409,
             "RUN_ALREADY_ACTIVE",
             "An evaluation run for this commit, suite version, model, "
-            "and chunking is already running.",
+            "and variant is already running.",
         )
 
     policy = (

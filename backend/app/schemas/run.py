@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.schemas.common import CamelModel
 from app.schemas.suite import TestCaseCategory
@@ -35,6 +35,7 @@ class SideResultDTO(CamelModel):
     judge_rationale: str
     schema_valid: bool
     schema_errors: list[SchemaValidationErrorDTO] = Field(default_factory=list)
+    provider_error: str | None = None
     output: str
     retrieved_chunks: int
     prompt_tokens: int
@@ -78,6 +79,7 @@ class EvalRunDTO(CamelModel):
     baseline_run_id: str | None = None
     baseline_branch: str
     baseline_sha: str
+    provider: str = "gemini"
     model: str
     chunking: str
     suite_version: str
@@ -94,6 +96,7 @@ class EvalRunDTO(CamelModel):
     cost_delta_pct: float | None = None
     avg_judge_score: float
     schema_errors: int
+    provider_error_count: int = 0
     ungrounded_citation_count: int
     verdict: RunVerdict
     superseded_by_run_id: str | None = None
@@ -142,8 +145,27 @@ class CreateEvalRunRequest(CamelModel):
     suite_version: str | None = Field(default=None, max_length=32)
     provider: ProviderName | None = None
     model: str = Field(default="gemini-2.0-flash", min_length=1, max_length=120)
-    chunking: str = Field(default="ast-treesitter", min_length=1, max_length=80)
+    chunking: str = Field(default="default", min_length=1, max_length=80)
+    config_variant: str | None = Field(default=None, min_length=1, max_length=80)
     target_url: str | None = Field(default=None, max_length=2048)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_variant_alias(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        raw = dict(data)
+        chunking_val = raw.get("chunking")
+        variant_val = raw.get("configVariant", raw.get("config_variant"))
+        chunking_empty = chunking_val is None or (
+            isinstance(chunking_val, str) and not chunking_val.strip()
+        )
+        if chunking_empty and isinstance(variant_val, str) and variant_val.strip():
+            raw["chunking"] = variant_val.strip()
+        elif isinstance(chunking_val, str):
+            trimmed = chunking_val.strip()
+            raw["chunking"] = trimmed if trimmed else "default"
+        return raw
 
     @field_validator("commit_sha")
     @classmethod

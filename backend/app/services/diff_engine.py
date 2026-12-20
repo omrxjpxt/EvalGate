@@ -99,6 +99,7 @@ def evaluate_run_verdict(
         round(sum(float(r.judge_score) for r in results) / evaluated, 2) if evaluated else 1.0
     )
     schema_error_total = sum(len(r.schema_errors or []) for r in results)
+    provider_error_total = sum(1 for r in results if r.provider_error)
     ungrounded_total = sum(1 for r in results if not r.citation_grounded)
 
     critical_regressions: list[str] = []
@@ -137,6 +138,11 @@ def evaluate_run_verdict(
     if pass_rate_delta is not None and max(0.0, -pass_rate_delta) > max_drop:
         violations.append(
             f"Pass rate drop {-pass_rate_delta:.1f}% exceeded {max_drop:.1f}% max drop limit"
+        )
+    if provider_error_total > 0:
+        noun = "error" if provider_error_total == 1 else "errors"
+        violations.append(
+            f"{provider_error_total} provider execution {noun} (endpoint or auth failure)"
         )
     if policy.strict_json_schema and schema_error_total > 0:
         noun = "error" if schema_error_total == 1 else "errors"
