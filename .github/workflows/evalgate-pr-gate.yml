@@ -42,7 +42,7 @@ jobs:
         env:
           EVALGATE_API_URL: ${{ vars.EVALGATE_API_URL }}
           EVALGATE_API_KEY: ${{ secrets.EVALGATE_API_KEY }}
-          FRONTEND_BASE_URL: ${{ vars.EVALGATE_FRONTEND_URL || vars.FRONTEND_BASE_URL || 'http://localhost:3000' }}
+          FRONTEND_BASE_URL: ${{ vars.EVALGATE_FRONTEND_URL || vars.FRONTEND_BASE_URL || '' }}
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -51,7 +51,8 @@ jobs:
           SUITE_NAME: ${{ vars.EVALGATE_SUITE_NAME || 'codebase-ai-core' }}
           PROVIDER: ${{ vars.EVALGATE_PROVIDER || 'mock-deterministic' }}
           MODEL: ${{ vars.EVALGATE_MODEL || 'mock-deterministic' }}
-          CHUNKING: ${{ vars.EVALGATE_CHUNKING || 'regex-512' }}
+          CONFIG_VARIANT: ${{ vars.EVALGATE_CONFIG_VARIANT || vars.EVALGATE_CHUNKING || 'default' }}
+          CHUNKING: ${{ vars.EVALGATE_CHUNKING || 'default' }}
           TIMEOUT_SEC: ${{ vars.EVALGATE_TIMEOUT_SEC || '600' }}
         run: |
           set -euo pipefail

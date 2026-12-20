@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any
 
 MAX_RESPONSE_BYTES = 1_048_576
+MAX_SUMMARY_BYTES = 900_000
 MAX_ERROR_LOG_CHARS = 400
 HTTP_TIMEOUT_SEC = 15.0
 
@@ -251,9 +252,12 @@ def _write_step_summary(markdown: str) -> None:
     summary_path = _env("GITHUB_STEP_SUMMARY")
     if not summary_path:
         return
+    encoded = (markdown + "\n").encode("utf-8")
+    if len(encoded) > MAX_SUMMARY_BYTES:
+        encoded = encoded[: MAX_SUMMARY_BYTES - 16] + b"\n...(truncated)\n"
     try:
-        with open(summary_path, "a", encoding="utf-8") as fh:
-            fh.write(markdown + "\n")
+        with open(summary_path, "ab") as fh:
+            fh.write(encoded)
     except OSError as exc:
         print(f"Warning: unable to write GITHUB_STEP_SUMMARY: {exc}", file=sys.stderr)
 
@@ -261,7 +265,11 @@ def _write_step_summary(markdown: str) -> None:
 def main() -> int:
     raw_api_url = _env("EVALGATE_API_URL")
     api_key = _env("EVALGATE_API_KEY")
-    raw_frontend_url = _env("FRONTEND_BASE_URL", "http://localhost:3000")
+    raw_frontend_url = _env("FRONTEND_BASE_URL")
+    is_github_actions = _env("GITHUB_ACTIONS").lower() == "true"
+    allow_localhost = (not is_github_actions) and (
+        _env("EVALGATE_CLI_ALLOW_LOCALHOST").lower() == "true"
+    )
 
     if not raw_api_url:
         print("Error: EVALGATE_API_URL environment variable is required.", file=sys.stderr)
@@ -274,14 +282,18 @@ def main() -> int:
         api_url = _validate_url(
             raw_api_url,
             name="EVALGATE_API_URL",
-            allow_http=True,
-            allow_private_and_loopback=True,
+            allow_http=allow_localhost,
+            allow_private_and_loopback=allow_localhost,
         )
-        frontend_url = _validate_url(
-            raw_frontend_url,
-            name="FRONTEND_BASE_URL",
-            allow_http=True,
-            allow_private_and_loopback=True,
+        frontend_url = (
+            _validate_url(
+                raw_frontend_url,
+                name="FRONTEND_BASE_URL",
+                allow_http=allow_localhost,
+                allow_private_and_loopback=allow_localhost,
+            )
+            if raw_frontend_url
+            else api_url
         )
         raw_target_url = _env("TARGET_URL")
         allow_insecure_target = _env("ALLOW_INSECURE_TARGET_HTTP").lower() == "true"
@@ -311,8 +323,11 @@ def main() -> int:
     branch = _sanitize_text(_env("BRANCH", "main") or "main", max_len=160)
     commit_sha = _sanitize_text(_env("COMMIT_SHA", "head") or "head", max_len=40)
     provider = _sanitize_text(_env("PROVIDER"), max_len=64) or None
-    model = _sanitize_text(_env("MODEL", "gemini-2.0-flash") or "gemini-2.0-flash", max_len=120)
-    chunking = _sanitize_text(_env("CHUNKING", "ast-treesitter") or "ast-treesitter", max_len=80)
+    model = _sanitize_text(
+        _env("MODEL", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite", max_len=120
+    )
+    raw_variant = _env("CONFIG_VARIANT") or _env("CHUNKING", "default") or "default"
+    variant = _sanitize_text(raw_variant, max_len=80)
     suite_name = _sanitize_text(
         _env("SUITE_NAME", "codebase-ai-core") or "codebase-ai-core", max_len=120
     )
@@ -328,7 +343,8 @@ def main() -> int:
         "author": author,
         "suiteName": suite_name,
         "model": model,
-        "chunking": chunking,
+        "chunking": variant,
+        "configVariant": variant,
     }
     if provider is not None:
         trigger_payload["provider"] = provider
@@ -429,6 +445,11 @@ def main() -> int:
         p95 = int(current.get("p95LatencyMs") or 0)
         cost_usd = float(current.get("costUsd") or 0.0)
         schema_errors = int(current.get("schemaErrors") or 0)
+        provider_error_count = int(current.get("providerErrorCount") or 0)
+        run_provider = _sanitize_text(
+            str(current.get("provider") or provider or ""), max_len=64
+        )
+        is_mock = run_provider == "mock-deterministic"
         raw_violations = current.get("ruleViolations")
         violations = (
             [
@@ -439,10 +460,12 @@ def main() -> int:
             else []
         )
 
-        print(f"\nEvalGate Terminal Verdict: {verdict}")
+        mode_tag = " [MOCK]" if is_mock else ""
+        print(f"\nEvalGate Terminal Verdict: {verdict}{mode_tag}")
         print(
             f"Pass rate: {pass_rate:.1f}% | p95: {p95}ms | "
-            f"Cost: ${cost_usd:.4f} | Schema errors: {schema_errors}"
+            f"Cost: ${cost_usd:.4f} | Schema errors: {schema_errors} | "
+            f"Provider errors: {provider_error_count}"
         )
         print(f"Diff link: {diff_url}")
         if violations:
@@ -453,17 +476,23 @@ def main() -> int:
         safe_suite = _sanitize_md_inline(suite_name, max_len=120)
         safe_version = _sanitize_md_inline(str(current.get("suiteVersion", "")), max_len=32)
         safe_model = _sanitize_md_inline(model, max_len=120)
-        safe_chunking = _sanitize_md_inline(chunking, max_len=80)
+        safe_variant = _sanitize_md_inline(variant, max_len=80)
         safe_verdict = _sanitize_md_inline(verdict, max_len=32)
+        safe_provider = _sanitize_md_inline(run_provider or "default", max_len=64)
+        mock_badge = " `MOCK`" if is_mock else ""
 
         summary_lines = [
-            f"### EvalGate Gate Verdict: `{safe_verdict}`",
+            f"### EvalGate Gate Verdict: `{safe_verdict}`{mock_badge}",
             "",
             f"- **Suite:** `{safe_suite}` (`{safe_version}`)",
-            f"- **Model / Chunking:** `{safe_model}` · `{safe_chunking}`",
+            (
+                f"- **Provider / Model / Variant:** `{safe_provider}` · "
+                f"`{safe_model}` · `{safe_variant}`"
+            ),
             (
                 f"- **Pass Rate:** `{pass_rate:.1f}%` | **p95 Latency:** `{p95}ms` | "
-                f"**Cost:** `${cost_usd:.4f}` | **Schema Errors:** `{schema_errors}`"
+                f"**Cost:** `${cost_usd:.4f}` | **Schema Errors:** `{schema_errors}` | "
+                f"**Provider Errors:** `{provider_error_count}`"
             ),
             f"- **Dashboard Diff:** [{run_id}]({diff_url})",
         ]
