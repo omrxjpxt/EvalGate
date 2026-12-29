@@ -89,6 +89,7 @@ class EvalRunDTO(CamelModel):
     total_cases: int
     passed_cases: int
     regressed_count: int
+    critical_regressed_count: int = 0
     improved_count: int
     pass_rate: float
     pass_rate_delta: float | None = None

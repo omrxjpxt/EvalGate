@@ -117,6 +117,9 @@ class EvalRun(Base):
     evaluated_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     passed_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     regressed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    critical_regressed_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     improved_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pass_rate: Mapped[float] = mapped_column(Numeric(5, 2), nullable=False, default=0.0)
     pass_rate_delta: Mapped[float | None] = mapped_column(Numeric(6, 2), nullable=True)

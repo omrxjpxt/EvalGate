@@ -9,7 +9,13 @@ import httpx
 from app.core.config import get_settings
 from app.core.redaction import redact_secrets, sanitize_provider_error
 from app.core.ssrf import SSRFValidationError, prepare_pinned_target
-from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
+from app.providers.base import (
+    ProviderError,
+    ProviderResult,
+    RetryableProviderError,
+    safe_nonneg_float,
+    safe_nonneg_int,
+)
 
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_ERROR_BYTES = 8_192
@@ -155,9 +161,13 @@ class HttpEndpointProvider:
             if isinstance(parsed, dict) and "output" in parsed:
                 raw_out = parsed["output"]
                 output_text = raw_out if isinstance(raw_out, str) else json.dumps(raw_out, indent=2)
-                retrieved_chunks = int(parsed.get("retrievedChunks", retrieved_chunks))
-                prompt_tokens = int(parsed.get("promptTokens", prompt_tokens))
-                cost_usd = float(parsed.get("costUsd", 0.0))
+                retrieved_chunks = safe_nonneg_int(
+                    parsed.get("retrievedChunks"), default=retrieved_chunks
+                )
+                prompt_tokens = safe_nonneg_int(
+                    parsed.get("promptTokens"), default=prompt_tokens
+                )
+                cost_usd = safe_nonneg_float(parsed.get("costUsd"), default=0.0)
         except json.JSONDecodeError:
             pass
 

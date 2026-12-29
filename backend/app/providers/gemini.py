@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from datetime import UTC, datetime
@@ -11,7 +12,12 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.redaction import redact_secrets, sanitize_provider_error
-from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
+from app.providers.base import (
+    ProviderError,
+    ProviderResult,
+    RetryableProviderError,
+    safe_nonneg_int,
+)
 
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 _SAFE_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,119}$")
@@ -42,7 +48,7 @@ def parse_retry_after_seconds(
     *,
     cap_sec: float = MAX_RETRY_AFTER_SEC,
 ) -> float | None:
-    """Parse HTTP Retry-After header (seconds or HTTP-date) and clamp to [0, cap_sec]."""
+    """Parse HTTP Retry-After header (seconds or HTTP-date), rejecting NaN/Inf/overflow."""
     if not header_value:
         return None
     cleaned = header_value.strip()
@@ -50,7 +56,7 @@ def parse_retry_after_seconds(
         return None
     try:
         seconds = float(cleaned)
-    except ValueError:
+    except (ValueError, OverflowError):
         try:
             target = parsedate_to_datetime(cleaned)
             if target.tzinfo is None:
@@ -58,6 +64,8 @@ def parse_retry_after_seconds(
             seconds = (target - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return None
+    if not math.isfinite(seconds):
+        return None
     if seconds < 0:
         return 0.0
     return min(cap_sec, seconds)
@@ -110,12 +118,9 @@ def extract_gemini_usage(data: dict[str, Any]) -> tuple[int, int]:
     """Return (prompt_tokens, completion_tokens_including_thinking) from usageMetadata."""
     raw_usage = data.get("usageMetadata")
     usage = raw_usage if isinstance(raw_usage, dict) else {}
-    try:
-        prompt_tokens = max(0, int(usage.get("promptTokenCount", 0) or 0))
-        candidates_tokens = max(0, int(usage.get("candidatesTokenCount", 0) or 0))
-        thoughts_tokens = max(0, int(usage.get("thoughtsTokenCount", 0) or 0))
-    except (TypeError, ValueError):
-        return 0, 0
+    prompt_tokens = safe_nonneg_int(usage.get("promptTokenCount"))
+    candidates_tokens = safe_nonneg_int(usage.get("candidatesTokenCount"))
+    thoughts_tokens = safe_nonneg_int(usage.get("thoughtsTokenCount"))
     return prompt_tokens, candidates_tokens + thoughts_tokens
 
 
@@ -227,7 +232,10 @@ class GeminiProvider:
                 status_code=resp.status_code,
             )
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ProviderError(f"Gemini endpoint returned invalid JSON: {exc}") from exc
         if not isinstance(data, dict):
             raise ProviderError("Gemini endpoint returned unexpected payload type.")
         output = extract_gemini_text(data)

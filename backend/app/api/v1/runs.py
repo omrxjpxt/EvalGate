@@ -12,12 +12,14 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import Select, and_, case, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_enqueue_eval_run, require_project
 from app.api.errors import APIError
 from app.core.config import get_settings
+from app.core.redaction import redact_secrets
 from app.core.ssrf import SSRFValidationError, prepare_pinned_target
 from app.db.session import get_db
 from app.models.eval import EvalResult, EvalRun
@@ -537,6 +539,8 @@ async def trigger_eval_run(
                 EvalRun.project_id == project.id,
                 EvalRun.commit_sha == payload.commit_sha,
                 EvalRun.dataset_version_id == dv.id,
+                EvalRun.provider == provider_name,
+                EvalRun.target_url.is_not_distinct_from(target_url),
                 EvalRun.model == payload.model,
                 EvalRun.chunking == payload.chunking,
                 EvalRun.verdict == "RUNNING",
@@ -560,6 +564,7 @@ async def trigger_eval_run(
         project_id=project.id,
         protected_branch=protected_branch,
         dataset_version_id=dv.id,
+        provider=provider_name,
     )
 
     now = datetime.now(UTC)
@@ -592,7 +597,16 @@ async def trigger_eval_run(
         created_at=now,
     )
     db.add(new_run)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise APIError(
+            409,
+            "RUN_ALREADY_ACTIVE",
+            "An evaluation run for this commit, suite version, model, "
+            "and variant is already running.",
+        ) from exc
 
     cancelled_ids: list[uuid.UUID] = []
     if payload.pr_number is not None:
@@ -602,6 +616,7 @@ async def trigger_eval_run(
                     select(EvalRun).where(
                         EvalRun.project_id == project.id,
                         EvalRun.pr_number == payload.pr_number,
+                        EvalRun.commit_sha != new_run.commit_sha,
                         EvalRun.id != new_run.id,
                         EvalRun.verdict == "RUNNING",
                     )
@@ -791,15 +806,28 @@ async def sync_run_github(
     suite_name, baseline_run = await fetch_suite_name_and_baseline(db, run)
     redis_client = aioredis.Redis.from_url(get_settings().redis_url.get_secret_value())
     try:
-        sync_res = await sync_run_to_github(
-            db,
-            run=run,
-            project=project,
-            policy=policy,
-            suite_name=suite_name,
-            baseline_run=baseline_run,
-            redis_client=redis_client,
-        )
+        try:
+            sync_res = await sync_run_to_github(
+                db,
+                run=run,
+                project=project,
+                policy=policy,
+                suite_name=suite_name,
+                baseline_run=baseline_run,
+                redis_client=redis_client,
+            )
+        except Exception as exc:
+            run.github_sync_status = "failed"
+            run.github_sync_payload = {
+                "error": redact_secrets(str(exc)),
+                "commentId": run.github_comment_id,
+            }
+            await db.commit()
+            raise APIError(
+                502,
+                "UPSTREAM_ERROR",
+                f"GitHub sync failed: {redact_secrets(str(exc))}",
+            ) from exc
     finally:
         await redis_client.aclose()
 

@@ -10,7 +10,12 @@ import httpx
 from app.core.config import get_settings
 from app.core.redaction import redact_secrets
 from app.core.ssrf import SSRFValidationError, prepare_pinned_target
-from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
+from app.providers.base import (
+    ProviderError,
+    ProviderResult,
+    RetryableProviderError,
+    safe_nonneg_int,
+)
 from app.providers.gemini import build_prompt_messages
 from app.providers.http_endpoint import (
     MAX_RESPONSE_BYTES,
@@ -209,12 +214,8 @@ class OpenAICompatibleProvider:
 
         raw_usage = data.get("usage")
         usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-        try:
-            prompt_tokens = max(0, int(usage.get("prompt_tokens", 0) or 0))
-            completion_tokens = max(0, int(usage.get("completion_tokens", 0) or 0))
-        except (TypeError, ValueError):
-            prompt_tokens = 0
-            completion_tokens = 0
+        prompt_tokens = safe_nonneg_int(usage.get("prompt_tokens"))
+        completion_tokens = safe_nonneg_int(usage.get("completion_tokens"))
 
         cost_usd = (
             0.0

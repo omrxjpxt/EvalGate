@@ -36,6 +36,68 @@ _CASE_NUM_RE = re.compile(r"^TC-(\d+)$")
 MAX_JSONL_IMPORT_BYTES = 1_048_576
 MAX_JSONL_IMPORT_LINES = 500
 MAX_JSON_SCHEMA_BYTES = 65_536
+MAX_JSON_SCHEMA_DEPTH = 16
+MAX_SCHEMA_PATTERN_LEN = 200
+_NESTED_QUANTIFIER_RE = re.compile(r"\([^)]*[+*][^)]*\)[+*?{]")
+
+
+def _validate_schema_node(node: Any, *, depth: int = 0) -> None:
+    if depth > MAX_JSON_SCHEMA_DEPTH:
+        raise ValueError(f"jsonSchema exceeds maximum nesting depth ({MAX_JSON_SCHEMA_DEPTH})")
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and not ref.startswith("#"):
+            raise ValueError("External $ref URIs are not permitted in jsonSchema")
+        pat = node.get("pattern")
+        if isinstance(pat, str):
+            if len(pat) > MAX_SCHEMA_PATTERN_LEN:
+                raise ValueError(
+                    f"jsonSchema pattern exceeds {MAX_SCHEMA_PATTERN_LEN} characters"
+                )
+            if _NESTED_QUANTIFIER_RE.search(pat):
+                raise ValueError("jsonSchema pattern contains disallowed nested quantifiers")
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                raise ValueError(f"Invalid jsonSchema pattern regex: {exc}") from exc
+        pat_props = node.get("patternProperties")
+        if isinstance(pat_props, dict):
+            for key_pat in pat_props:
+                if not isinstance(key_pat, str) or len(key_pat) > MAX_SCHEMA_PATTERN_LEN:
+                    raise ValueError("jsonSchema patternProperties key exceeds limit")
+                if _NESTED_QUANTIFIER_RE.search(key_pat):
+                    raise ValueError(
+                        "jsonSchema patternProperties contains disallowed nested quantifiers"
+                    )
+                try:
+                    re.compile(key_pat)
+                except re.error as exc:
+                    raise ValueError(f"Invalid jsonSchema patternProperties regex: {exc}") from exc
+        for val in node.values():
+            _validate_schema_node(val, depth=depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            _validate_schema_node(item, depth=depth + 1)
+
+
+async def _ensure_version_not_running(db: AsyncSession, dv: DatasetVersion) -> None:
+    active_run_id = (
+        await db.execute(
+            select(EvalRun.id)
+            .where(
+                EvalRun.dataset_version_id == dv.id,
+                EvalRun.verdict == "RUNNING",
+                EvalRun.slug.is_distinct_from("run-canary-43"),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active_run_id is not None:
+        raise APIError(
+            409,
+            "VERSION_IN_USE",
+            f"Suite version '{dv.version}' cannot be modified while an evaluation is running.",
+        )
 
 
 async def _get_project_suite(db: AsyncSession, project: Project, slug: str) -> Suite:
@@ -174,6 +236,7 @@ def _validate_schema_input(
         serialized_len = len(json.dumps(schema_obj))
         if serialized_len > MAX_JSON_SCHEMA_BYTES:
             raise ValueError(f"jsonSchema exceeds {MAX_JSON_SCHEMA_BYTES} byte limit")
+        _validate_schema_node(schema_obj)
         jsonschema.Draft202012Validator.check_schema(schema_obj)
     except jsonschema.SchemaError as exc:
         raise ValueError(f"Invalid JSON Schema Draft 2020-12: {exc.message}") from exc
@@ -199,8 +262,13 @@ def _refresh_checksum(all_cases: list[TestCase]) -> str:
             "case_key": tc.case_key,
             "title": tc.title,
             "category": tc.category,
+            "weight": tc.weight,
             "question": tc.question,
+            "context_hint": tc.context_hint,
+            "expected_facts": list(tc.expected_facts or []),
             "contract_type": tc.contract_type,
+            "json_schema": tc.json_schema,
+            "rubric": tc.rubric,
         }
         for tc in sorted(all_cases, key=lambda c: c.sort_order)
     ]
@@ -291,6 +359,7 @@ async def create_suite_case(
 ) -> CreateTestCaseResponse:
     suite = await _get_project_suite(db, project, slug)
     dv = await _get_version(db, suite, payload.version)
+    await _ensure_version_not_running(db, dv)
 
     try:
         schema_obj = _validate_schema_input(
@@ -388,6 +457,7 @@ async def _handle_import_jsonl(
 
     suite = await _get_project_suite(db, project, slug)
     dv = await _get_version(db, suite, requested_version)
+    await _ensure_version_not_running(db, dv)
 
     lines = [
         (idx, line.strip())

@@ -5,12 +5,18 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import case, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.eval import EvalResult, EvalRun
 from app.models.project import GatePolicy
 from app.models.suite import TestCase
+
+_MAX_COST_DELTA_PCT = 99999.99
+
+
+def _clamp_cost_delta_pct(value: float) -> float:
+    return max(-_MAX_COST_DELTA_PCT, min(_MAX_COST_DELTA_PCT, round(value, 2)))
 
 
 @dataclass(frozen=True)
@@ -18,6 +24,7 @@ class RunAggregates:
     evaluated_cases: int
     passed_cases: int
     regressed_count: int
+    critical_regressed_count: int
     improved_count: int
     pass_rate: float
     pass_rate_delta: float | None
@@ -39,19 +46,22 @@ async def resolve_baseline_run(
     project_id: uuid.UUID,
     protected_branch: str,
     dataset_version_id: uuid.UUID,
+    provider: str | None = None,
     exclude_run_id: uuid.UUID | None = None,
 ) -> EvalRun | None:
-    """Resolve baseline strictly to latest PASS run on protected_branch (never failed/running)."""
+    """Resolve baseline strictly to latest PASS run matching dataset version and provider class."""
     stmt = select(EvalRun).where(
         EvalRun.project_id == project_id,
         EvalRun.branch == protected_branch,
         EvalRun.verdict == "PASS",
+        EvalRun.dataset_version_id == dataset_version_id,
     )
+    if provider is not None and provider != "mock-deterministic":
+        stmt = stmt.where(EvalRun.provider != "mock-deterministic")
     if exclude_run_id is not None:
         stmt = stmt.where(EvalRun.id != exclude_run_id)
 
     stmt = stmt.order_by(
-        case((EvalRun.dataset_version_id == dataset_version_id, 0), else_=1),
         EvalRun.completed_at.desc().nulls_last(),
         EvalRun.created_at.desc(),
     ).limit(1)
@@ -100,11 +110,13 @@ def evaluate_run_verdict(
     )
     schema_error_total = sum(len(r.schema_errors or []) for r in results)
     provider_error_total = sum(1 for r in results if r.provider_error)
-    ungrounded_total = sum(1 for r in results if not r.citation_grounded)
+    ungrounded_total = sum(
+        1 for r in results if not r.citation_grounded and not r.provider_error
+    )
 
     critical_regressions: list[str] = []
     for res in results:
-        if res.diff_status == "REGRESSED":
+        if res.diff_status == "REGRESSED" and not res.provider_error:
             tc = test_cases_by_id.get(res.test_case_id)
             if tc is not None and tc.weight == "Critical":
                 critical_regressions.append(res.case_key)
@@ -113,6 +125,7 @@ def evaluate_run_verdict(
     p95_latency_delta: int | None = None
     cost_delta_usd: float | None = None
     cost_delta_pct: float | None = None
+    cost_from_zero = False
 
     if baseline_run is not None:
         base_pass = float(baseline_run.pass_rate)
@@ -122,7 +135,12 @@ def evaluate_run_verdict(
         p95_latency_delta = p95_latency - base_lat
         cost_delta_usd = round(total_cost - base_cost, 4)
         if base_cost > 0:
-            cost_delta_pct = round(((total_cost - base_cost) / base_cost) * 100.0, 1)
+            raw_pct = ((total_cost - base_cost) / base_cost) * 100.0
+            cost_delta_pct = _clamp_cost_delta_pct(raw_pct) if math.isfinite(raw_pct) else None
+        elif total_cost == 0:
+            cost_delta_pct = 0.0
+        else:
+            cost_from_zero = True
 
     violations: list[str] = []
     min_pass = float(policy.min_pass_rate_pct)
@@ -130,6 +148,8 @@ def evaluate_run_verdict(
     min_judge = float(policy.min_avg_judge_score)
     max_cost_pct = float(policy.max_cost_increase_pct)
 
+    if total_cases <= 0 or evaluated == 0:
+        violations.append("No test cases were evaluated")
     if pass_rate < min_pass:
         delta_prefix = f"{pass_rate_delta:+.1f}%" if pass_rate_delta is not None else "bootstrap"
         violations.append(
@@ -155,7 +175,12 @@ def evaluate_run_verdict(
         violations.append(
             f"p95 latency {p95_latency:,}ms exceeded {ceiling_ms:,}ms ceiling{delta_ms}"
         )
-    if cost_delta_pct is not None and cost_delta_pct > max_cost_pct:
+    if cost_from_zero:
+        violations.append(
+            f"Cost increased from $0.0000 baseline to ${total_cost:.4f} "
+            f"(exceeds +{max_cost_pct:.1f}% ceiling)"
+        )
+    elif cost_delta_pct is not None and cost_delta_pct > max_cost_pct:
         violations.append(
             f"Cost delta +{cost_delta_pct:.1f}% exceeded +{max_cost_pct:.1f}% ceiling"
         )
@@ -178,6 +203,7 @@ def evaluate_run_verdict(
         evaluated_cases=evaluated,
         passed_cases=passed_cases,
         regressed_count=regressed_count,
+        critical_regressed_count=len(critical_regressions),
         improved_count=improved_count,
         pass_rate=pass_rate,
         pass_rate_delta=pass_rate_delta,

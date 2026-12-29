@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -62,7 +62,9 @@ class CreateTestCaseRequest(StrictCamelModel):
     version: str | None = Field(default=None, max_length=32)
     question: str = Field(min_length=1, max_length=16000)
     context_hint: str = Field(default="src/", max_length=255)
-    expected_facts: list[str] = Field(default_factory=list, max_length=50)
+    expected_facts: list[Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=list, max_length=50
+    )
     contract_type: ContractType = "Grounded Prose"
     json_schema: str | dict[str, Any] | None = None
     rubric: str = Field(default="5: Accurate and grounded.", max_length=4000)

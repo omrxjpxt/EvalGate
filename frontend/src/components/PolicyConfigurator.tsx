@@ -179,24 +179,41 @@ export function PolicyConfigurator({
       };
     }
 
-    const passRateOk = sampleRun.passRate >= policy.minPassRatePct;
+    const passRateOk =
+      sampleRun.totalCases > 0 && sampleRun.passRate >= policy.minPassRatePct;
     const dropPct = baselineRun
       ? Math.abs(Math.min(0, sampleRun.passRateDelta ?? 0))
       : 0;
     const dropOk = !baselineRun || dropPct <= policy.maxPassDropPct;
     const latencyOk = sampleRun.p95LatencyMs <= policy.p95LatencyCeilingMs;
+    const costFromZero =
+      baselineRun !== null &&
+      baselineRun.costUsd === 0 &&
+      sampleRun.costUsd > 0;
     const costPct =
       baselineRun && sampleRun.costDeltaPct !== null
         ? sampleRun.costDeltaPct
         : null;
     const costOk =
-      costPct === null || costPct <= policy.maxCostIncreasePct;
+      baselineRun === null ||
+      (!costFromZero &&
+        (costPct === null || costPct <= policy.maxCostIncreasePct));
     const judgeOk = sampleRun.avgJudgeScore >= policy.minAvgJudgeScore;
+    const providerErrorCount = sampleRun.providerErrorCount ?? 0;
+    const providerOk = providerErrorCount === 0;
     const schemaOk = !policy.strictJsonSchema || sampleRun.schemaErrors === 0;
     const groundingOk =
       !policy.requireGroundedCitations || ungroundedCitationCount === 0;
+    const criticalRegressed =
+      sampleRun.criticalRegressedCount ?? sampleRun.regressedCount;
+    const baseCriticalRegressed = baselineRun
+      ? (baselineRun.criticalRegressedCount ?? baselineRun.regressedCount)
+      : 0;
+    const baseUngrounded = baselineRun
+      ? (baselineRun.ungroundedCitationCount ?? 0)
+      : 0;
     const criticalOk =
-      !policy.blockOnCriticalRegression || sampleRun.regressedCount === 0;
+      !policy.blockOnCriticalRegression || criticalRegressed === 0;
 
     const passDelta = sampleRun.passRateDelta;
     const latDelta = sampleRun.p95LatencyDeltaMs;
@@ -224,7 +241,7 @@ export function PolicyConfigurator({
         candidate: `${sampleRun.p95LatencyMs}ms`,
         delta:
           latDelta !== null
-            ? `${latDelta >= 0 ? "+" : ""}${latDelta}ms`
+            ? `${latDelta > 0 ? "+" : ""}${latDelta}ms`
             : "—",
         rule: `<= ${policy.p95LatencyCeilingMs}ms ceiling`,
         passed: latencyOk,
@@ -235,10 +252,13 @@ export function PolicyConfigurator({
           ? `$${baselineRun.costUsd.toFixed(4)}`
           : "No baseline",
         candidate: `$${sampleRun.costUsd.toFixed(4)}`,
-        delta:
-          costPct !== null
-            ? `${costPct > 0 ? "+" : ""}${costPct.toFixed(1)}%`
-            : "—",
+        delta: !baselineRun
+          ? "—"
+          : costFromZero
+            ? "from $0"
+            : costPct !== null
+              ? `${costPct > 0 ? "+" : ""}${costPct.toFixed(1)}%`
+              : "—",
         rule: `<= +${policy.maxCostIncreasePct}% max delta`,
         passed: costOk,
       },
@@ -250,10 +270,18 @@ export function PolicyConfigurator({
         candidate: `${sampleRun.avgJudgeScore.toFixed(2)} / 5.0`,
         delta:
           judgeDelta !== null
-            ? `${judgeDelta >= 0 ? "+" : ""}${judgeDelta.toFixed(2)}`
+            ? `${judgeDelta > 0 ? "+" : ""}${judgeDelta.toFixed(2)}`
             : "—",
         rule: `>= ${policy.minAvgJudgeScore.toFixed(1)} minimum`,
         passed: judgeOk,
+      },
+      {
+        name: "Provider Errors",
+        baseline: baselineRun ? "—" : "No baseline",
+        candidate: `${providerErrorCount} errors`,
+        delta: providerErrorCount > 0 ? `+${providerErrorCount}` : "0",
+        rule: "0 transport/auth errors",
+        passed: providerOk,
       },
       {
         name: "JSON Schema",
@@ -267,7 +295,9 @@ export function PolicyConfigurator({
       },
       {
         name: "Grounded Citations",
-        baseline: baselineRun ? "0 ungrounded" : "No baseline",
+        baseline: baselineRun
+          ? `${baseUngrounded} ungrounded`
+          : "No baseline",
         candidate: `${ungroundedCitationCount} ungrounded`,
         delta: `${ungroundedCitationCount > 0 ? `+${ungroundedCitationCount}` : "0"}`,
         rule: policy.requireGroundedCitations
@@ -277,9 +307,9 @@ export function PolicyConfigurator({
       },
       {
         name: "Critical Regressions",
-        baseline: baselineRun ? `${baselineRun.regressedCount}` : "No baseline",
-        candidate: `${sampleRun.regressedCount}`,
-        delta: `${sampleRun.regressedCount > 0 ? `+${sampleRun.regressedCount}` : "0"}`,
+        baseline: baselineRun ? `${baseCriticalRegressed}` : "No baseline",
+        candidate: `${criticalRegressed}`,
+        delta: `${criticalRegressed > 0 ? `+${criticalRegressed}` : "0"}`,
         rule: policy.blockOnCriticalRegression
           ? "Block on regression"
           : "Advisory only",
@@ -831,7 +861,8 @@ jobs:
                     label={liveChecks.allPassed ? "PASS" : "FAIL · BLOCKED"}
                   />
                   <span className="text-[13px] font-semibold text-[var(--ink)] tabular-nums">
-                    {7 - liveChecks.failingCount}/7 checks pass
+                    {liveChecks.rows.length - liveChecks.failingCount}/
+                    {liveChecks.rows.length} checks pass
                   </span>
                 </motion.div>
               ) : (

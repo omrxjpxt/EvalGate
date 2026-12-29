@@ -82,6 +82,7 @@ export interface EvalRun {
   totalCases: number;
   passedCases: number;
   regressedCount: number;
+  criticalRegressedCount?: number;
   improvedCount: number;
   passRate: number;
   passRateDelta: number | null;

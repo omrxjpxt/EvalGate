@@ -106,6 +106,7 @@ def run_to_dto(
         total_cases=run.total_cases,
         passed_cases=run.passed_cases,
         regressed_count=run.regressed_count,
+        critical_regressed_count=int(getattr(run, "critical_regressed_count", 0) or 0),
         improved_count=run.improved_count,
         pass_rate=float(run.pass_rate),
         pass_rate_delta=float(run.pass_rate_delta) if run.pass_rate_delta is not None else None,
@@ -204,8 +205,6 @@ def _short_failure_reason(res: EvalResult) -> str:
         clean = path.removeprefix("$.")
         short_key = clean.split(".")[-1] if clean else "$"
         return f"Schema: {short_key}"
-    if res.case_key == "TC-005" and not res.citation_grounded:
-        return "Hallucinated path · 503"
     if not res.citation_grounded:
         return "Ungrounded context"
     first_sentence = res.judge_rationale.split(".")[0].strip()

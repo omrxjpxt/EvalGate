@@ -1,7 +1,45 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+_MAX_PG_INT = 2_147_483_647
+
+
+def safe_nonneg_int(val: Any, default: int = 0) -> int:
+    """Coerce numeric value to a non-negative 32-bit int, rejecting bool/NaN/Inf."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return min(_MAX_PG_INT, max(0, val))
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            return default
+        return min(_MAX_PG_INT, max(0, int(val)))
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if not cleaned:
+            return default
+        try:
+            parsed = int(cleaned)
+        except ValueError:
+            return default
+        return min(_MAX_PG_INT, max(0, parsed))
+    return default
+
+
+def safe_nonneg_float(val: Any, default: float = 0.0, *, max_value: float = 999999.9999) -> float:
+    """Coerce numeric value to a finite non-negative float, rejecting bool/NaN/Inf."""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(num) or num < 0:
+        return default
+    return min(max_value, num)
 
 
 class ProviderError(Exception):
