@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import {
@@ -39,19 +40,21 @@ export class BackendFetchError extends Error {
   }
 }
 
-export async function getServerSessionStatus(): Promise<OperatorSessionStatus> {
-  let cookieHeader: string | null = null;
-  try {
-    const store = await cookies();
-    const token = store.get(SESSION_COOKIE_NAME)?.value;
-    if (token) {
-      cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+export const getServerSessionStatus = cache(
+  async (): Promise<OperatorSessionStatus> => {
+    let cookieHeader: string | null = null;
+    try {
+      const store = await cookies();
+      const token = store.get(SESSION_COOKIE_NAME)?.value;
+      if (token) {
+        cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+      }
+    } catch {
+      // Allow build-time rendering outside request context.
     }
-  } catch {
-    // Allow build-time rendering outside request context.
+    return getOperatorSessionStatus(cookieHeader);
   }
-  return getOperatorSessionStatus(cookieHeader);
-}
+);
 
 export async function requireServerPageAuth(): Promise<OperatorSessionStatus> {
   const session = await getServerSessionStatus();
@@ -61,21 +64,21 @@ export async function requireServerPageAuth(): Promise<OperatorSessionStatus> {
   return session;
 }
 
-export async function getActiveServerProjectSlug(
-  queryProject?: string | null
-): Promise<string> {
-  let cookieVal: string | null = null;
-  try {
-    const store = await cookies();
-    cookieVal = store.get(ACTIVE_PROJECT_COOKIE)?.value ?? null;
-  } catch {
-    // Allow build-time rendering outside request context.
+export const getActiveServerProjectSlug = cache(
+  async (queryProject?: string | null): Promise<string> => {
+    let cookieVal: string | null = null;
+    try {
+      const store = await cookies();
+      cookieVal = store.get(ACTIVE_PROJECT_COOKIE)?.value ?? null;
+    } catch {
+      // Allow build-time rendering outside request context.
+    }
+    return resolveActiveProjectSlug({
+      queryProject,
+      cookieValue: cookieVal,
+    });
   }
-  return resolveActiveProjectSlug({
-    queryProject,
-    cookieValue: cookieVal,
-  });
-}
+);
 
 async function serverFetchJson<T>(
   path: string,
@@ -183,28 +186,58 @@ async function serverFetchJson<T>(
   return (await res.json()) as T;
 }
 
-export async function fetchProjectsList(): Promise<ProjectListResponse> {
-  return (await serverFetchJson<ProjectListResponse>(
-    "/api/v1/projects"
-  )) as ProjectListResponse;
-}
+export const fetchProjectsList = cache(
+  async (): Promise<ProjectListResponse> => {
+    return (await serverFetchJson<ProjectListResponse>(
+      "/api/v1/projects"
+    )) as ProjectListResponse;
+  }
+);
 
-export async function fetchProvidersStatus(): Promise<ProvidersStatusResponse> {
-  return (await serverFetchJson<ProvidersStatusResponse>(
-    "/api/v1/providers/status"
-  )) as ProvidersStatusResponse;
-}
+export const fetchProvidersStatus = cache(
+  async (): Promise<ProvidersStatusResponse> => {
+    return (await serverFetchJson<ProvidersStatusResponse>(
+      "/api/v1/providers/status"
+    )) as ProvidersStatusResponse;
+  }
+);
+
+const fetchProjectMetaCached = cache(
+  async (activeSlug: string): Promise<ProjectMeta> => {
+    const encoded = encodeURIComponent(activeSlug);
+    return (await serverFetchJson<ProjectMeta>(`/api/v1/projects/${encoded}`, {
+      projectSlug: activeSlug,
+    })) as ProjectMeta;
+  }
+);
 
 export async function fetchProjectMeta(
   projectSlug?: string
 ): Promise<ProjectMeta> {
-  const activeSlug =
-    projectSlug ?? (await getActiveServerProjectSlug());
-  const encoded = encodeURIComponent(activeSlug);
-  return (await serverFetchJson<ProjectMeta>(`/api/v1/projects/${encoded}`, {
-    projectSlug: activeSlug,
-  })) as ProjectMeta;
+  const activeSlug = projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchProjectMetaCached(activeSlug);
 }
+
+const fetchRunsListCached = cache(
+  async (
+    filter: string,
+    q: string,
+    limit: number,
+    cursor: string,
+    projectSlug: string
+  ): Promise<RunListResponse> => {
+    const qs = new URLSearchParams();
+    if (filter) qs.set("filter", filter);
+    if (q) qs.set("q", q);
+    if (limit > 0) qs.set("limit", String(limit));
+    if (cursor) qs.set("cursor", cursor);
+    const query = qs.toString();
+    return (await serverFetchJson<RunListResponse>(
+      query ? `/api/v1/runs?${query}` : "/api/v1/runs",
+      { projectSlug: projectSlug || undefined }
+    )) as RunListResponse;
+  }
+);
 
 export async function fetchRunsList(params?: {
   filter?: "all" | "pr" | "main" | "failed";
@@ -213,76 +246,123 @@ export async function fetchRunsList(params?: {
   cursor?: string;
   projectSlug?: string;
 }): Promise<RunListResponse> {
-  const qs = new URLSearchParams();
-  if (params?.filter) qs.set("filter", params.filter);
-  if (params?.q) qs.set("q", params.q);
-  if (params?.limit) qs.set("limit", String(params.limit));
-  if (params?.cursor) qs.set("cursor", params.cursor);
-  const query = qs.toString();
-  return (await serverFetchJson<RunListResponse>(
-    query ? `/api/v1/runs?${query}` : "/api/v1/runs",
-    { projectSlug: params?.projectSlug }
-  )) as RunListResponse;
+  const activeSlug =
+    params?.projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchRunsListCached(
+    params?.filter ?? "",
+    params?.q ?? "",
+    params?.limit ?? 0,
+    params?.cursor ?? "",
+    activeSlug
+  );
 }
+
+const fetchRunDetailCached = cache(
+  async (
+    runId: string,
+    diffStatus: string,
+    schemaOnly: boolean,
+    projectSlug: string
+  ): Promise<RunDetailResponse | null> => {
+    if (!isValidResourceId(runId)) {
+      return null;
+    }
+    const qs = new URLSearchParams();
+    if (diffStatus) qs.set("diffStatus", diffStatus);
+    if (schemaOnly) qs.set("schemaOnly", "true");
+    const query = qs.toString();
+    const base = `/api/v1/runs/${encodeURIComponent(runId)}`;
+    return serverFetchJson<RunDetailResponse>(query ? `${base}?${query}` : base, {
+      allow404: true,
+      projectSlug: projectSlug || undefined,
+    });
+  }
+);
 
 export async function fetchRunDetail(
   runId: string,
   params?: { diffStatus?: string; schemaOnly?: boolean; projectSlug?: string }
 ): Promise<RunDetailResponse | null> {
-  if (!isValidResourceId(runId)) {
-    return null;
-  }
-  const qs = new URLSearchParams();
-  if (params?.diffStatus) qs.set("diffStatus", params.diffStatus);
-  if (params?.schemaOnly) qs.set("schemaOnly", "true");
-  const query = qs.toString();
-  const base = `/api/v1/runs/${encodeURIComponent(runId)}`;
-  return serverFetchJson<RunDetailResponse>(query ? `${base}?${query}` : base, {
-    allow404: true,
-    projectSlug: params?.projectSlug,
-  });
+  const activeSlug =
+    params?.projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchRunDetailCached(
+    runId,
+    params?.diffStatus ?? "",
+    Boolean(params?.schemaOnly),
+    activeSlug
+  );
 }
+
+const fetchSuiteVersionsCached = cache(
+  async (slug: string, projectSlug: string): Promise<SuiteVersionsResponse> => {
+    if (!isValidResourceId(slug)) {
+      throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
+    }
+    return (await serverFetchJson<SuiteVersionsResponse>(
+      `/api/v1/suites/${encodeURIComponent(slug)}/versions`,
+      { projectSlug: projectSlug || undefined }
+    )) as SuiteVersionsResponse;
+  }
+);
 
 export async function fetchSuiteVersions(
   suiteSlug?: string,
   projectSlug?: string
 ): Promise<SuiteVersionsResponse> {
-  const slug = suiteSlug || getBffConfig().suiteSlug;
-  if (!isValidResourceId(slug)) {
-    throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
-  }
-  return (await serverFetchJson<SuiteVersionsResponse>(
-    `/api/v1/suites/${encodeURIComponent(slug)}/versions`,
-    { projectSlug }
-  )) as SuiteVersionsResponse;
+  const activeSlug = projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchSuiteVersionsCached(
+    suiteSlug || getBffConfig().suiteSlug,
+    activeSlug
+  );
 }
+
+const fetchSuiteCasesCached = cache(
+  async (
+    slug: string,
+    version: string,
+    projectSlug: string
+  ): Promise<TestCaseListResponse> => {
+    if (!isValidResourceId(slug)) {
+      throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
+    }
+    const qs = new URLSearchParams();
+    if (version) qs.set("version", version);
+    const query = qs.toString();
+    return (await serverFetchJson<TestCaseListResponse>(
+      query
+        ? `/api/v1/suites/${encodeURIComponent(slug)}/cases?${query}`
+        : `/api/v1/suites/${encodeURIComponent(slug)}/cases`,
+      { projectSlug: projectSlug || undefined }
+    )) as TestCaseListResponse;
+  }
+);
 
 export async function fetchSuiteCases(
   suiteSlug?: string,
   version?: string,
   projectSlug?: string
 ): Promise<TestCaseListResponse> {
-  const slug = suiteSlug || getBffConfig().suiteSlug;
-  if (!isValidResourceId(slug)) {
-    throw new BackendFetchError(400, "BAD_REQUEST", "Invalid suite slug.");
-  }
-  const qs = new URLSearchParams();
-  if (version) qs.set("version", version);
-  const query = qs.toString();
-  return (await serverFetchJson<TestCaseListResponse>(
-    query
-      ? `/api/v1/suites/${encodeURIComponent(slug)}/cases?${query}`
-      : `/api/v1/suites/${encodeURIComponent(slug)}/cases`,
-    { projectSlug }
-  )) as TestCaseListResponse;
+  const activeSlug = projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchSuiteCasesCached(
+    suiteSlug || getBffConfig().suiteSlug,
+    version ?? "",
+    activeSlug
+  );
 }
+
+const fetchGatePolicyCached = cache(
+  async (projectSlug: string): Promise<GatePolicy> => {
+    return (await serverFetchJson<GatePolicy>("/api/v1/policies", {
+      projectSlug: projectSlug || undefined,
+    })) as GatePolicy;
+  }
+);
 
 export async function fetchGatePolicy(
   projectSlug?: string
 ): Promise<GatePolicy> {
-  return (await serverFetchJson<GatePolicy>("/api/v1/policies", {
-    projectSlug,
-  })) as GatePolicy;
+  const activeSlug = projectSlug ?? (await getActiveServerProjectSlug());
+  return fetchGatePolicyCached(activeSlug);
 }
 
 export function getFrontendBaseUrl(): string {

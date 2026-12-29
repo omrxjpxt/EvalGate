@@ -16,7 +16,11 @@ import type {
   CaseOutcomeTick,
   EvalRun,
 } from "@/lib/types";
-import { computeLineDiff, computeSideBySideDiff } from "@/lib/diff";
+import {
+  computeLineDiff,
+  computeSideBySideDiffFromLines,
+  prettyFormatIfJson,
+} from "@/lib/diff";
 import { StatusPill } from "./StatusPill";
 import { CaseBarcode } from "./CaseBarcode";
 import { useEvalContext } from "./EvalContext";
@@ -26,6 +30,19 @@ import {
   ChevronRightIcon,
   CopyIcon,
 } from "./icons";
+
+function hasRealSchemaErrors(comp: CaseComparison): boolean {
+  if (comp.candidate.schemaErrors.length === 0) return false;
+  if (
+    comp.candidate.providerError &&
+    comp.candidate.schemaErrors.every(
+      (err) => err.actual === "provider failure"
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
 
 type DiffFilterTab = "all" | "regressed" | "improved" | "failed";
 
@@ -121,66 +138,90 @@ export function RunDiffInspector({
       return;
     }
 
-    const es = new EventSource(
-      `/api/runs/${encodeURIComponent(initialRun.id)}/stream`
-    );
+    let activeEs: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    let attempts = 0;
 
-    es.addEventListener("progress", (ev: MessageEvent<string>) => {
-      try {
-        const data = JSON.parse(ev.data) as {
-          evaluatedCases?: number;
-          passedCases?: number;
-          totalCases?: number;
-          completedAt?: string;
-          latestTick?: CaseOutcomeTick;
-        };
-        setRun((prev) => {
-          const total = data.totalCases ?? prev.totalCases;
-          const evaluated = data.evaluatedCases ?? 0;
-          const passed = data.passedCases ?? prev.passedCases;
-          return {
-            ...prev,
-            totalCases: total,
-            passedCases: passed,
-            passRate:
-              evaluated > 0
-                ? Number(((passed / evaluated) * 100).toFixed(1))
-                : prev.passRate,
-            completedAt: data.completedAt ?? prev.completedAt,
+    const connect = () => {
+      if (cancelled) return;
+      const es = new EventSource(
+        `/api/runs/${encodeURIComponent(initialRun.id)}/stream`
+      );
+      activeEs = es;
+
+      es.addEventListener("progress", (ev: MessageEvent<string>) => {
+        attempts = 0;
+        try {
+          const data = JSON.parse(ev.data) as {
+            evaluatedCases?: number;
+            passedCases?: number;
+            totalCases?: number;
+            completedAt?: string;
+            latestTick?: CaseOutcomeTick;
           };
-        });
-        setOutcomeTrack((prev) =>
-          applyTickToTrack(
-            prev,
-            data.totalCases ?? initialRun.totalCases,
-            data.latestTick
-          )
-        );
-      } catch {
-        // Ignore malformed event.
-      }
-    });
+          setRun((prev) => {
+            const total = data.totalCases ?? prev.totalCases;
+            const evaluated = data.evaluatedCases ?? 0;
+            const passed = data.passedCases ?? prev.passedCases;
+            return {
+              ...prev,
+              totalCases: total,
+              passedCases: passed,
+              passRate:
+                evaluated > 0
+                  ? Number(((passed / evaluated) * 100).toFixed(1))
+                  : prev.passRate,
+              completedAt: data.completedAt ?? prev.completedAt,
+            };
+          });
+          setOutcomeTrack((prev) =>
+            applyTickToTrack(
+              prev,
+              data.totalCases ?? initialRun.totalCases,
+              data.latestTick
+            )
+          );
+        } catch {
+          // Ignore malformed event.
+        }
+      });
 
-    const handleDone = () => {
-      es.close();
-      void fetchRunDetailBff(initialRun.id)
-        .then((detail) => {
-          setRun(detail.run);
-          setOutcomeTrack(detail.outcomeTrack);
-          setComparisons(detail.comparisons);
-          router.refresh();
-        })
-        .catch(() => {});
+      const handleDone = () => {
+        es.close();
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        void fetchRunDetailBff(initialRun.id)
+          .then((detail) => {
+            setRun(detail.run);
+            setOutcomeTrack(detail.outcomeTrack);
+            setComparisons(detail.comparisons);
+            router.refresh();
+          })
+          .catch(() => {});
+      };
+
+      es.addEventListener("completed", handleDone);
+      es.addEventListener("cancelled", handleDone);
+      es.onerror = () => {
+        es.close();
+        if (cancelled) return;
+        attempts += 1;
+        if (attempts <= 4) {
+          const delayMs = Math.min(10_000, 1000 * 2 ** (attempts - 1));
+          retryTimer = setTimeout(connect, delayMs);
+        }
+      };
     };
 
-    es.addEventListener("completed", handleDone);
-    es.addEventListener("cancelled", handleDone);
-    es.onerror = () => {
-      es.close();
-    };
+    connect();
 
     return () => {
-      es.close();
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      activeEs?.close();
     };
   }, [initialRun.id, initialRun.totalCases, router, run.verdict]);
 
@@ -238,16 +279,7 @@ export function RunDiffInspector({
       regressed: comparisons.filter((c) => c.diffStatus === "REGRESSED").length,
       improved: comparisons.filter((c) => c.diffStatus === "IMPROVED").length,
       failed: comparisons.filter((c) => c.candidate.verdict === "FAIL").length,
-      schemaErrors: comparisons.filter(
-        (c) =>
-          c.candidate.schemaErrors.length > 0 &&
-          !(
-            c.candidate.providerError &&
-            c.candidate.schemaErrors.every(
-              (err) => err.actual === "provider failure"
-            )
-          )
-      ).length,
+      schemaErrors: comparisons.filter(hasRealSchemaErrors).length,
       providerErrors: comparisons.filter((c) =>
         Boolean(c.candidate.providerError)
       ).length,
@@ -260,7 +292,7 @@ export function RunDiffInspector({
       if (tab === "regressed" && c.diffStatus !== "REGRESSED") return false;
       if (tab === "improved" && c.diffStatus !== "IMPROVED") return false;
       if (tab === "failed" && c.candidate.verdict !== "FAIL") return false;
-      if (schemaOnly && c.candidate.schemaErrors.length === 0) return false;
+      if (schemaOnly && !hasRealSchemaErrors(c)) return false;
 
       if (!q) return true;
       return (
@@ -285,18 +317,15 @@ export function RunDiffInspector({
   const diffLines = useMemo(() => {
     if (!activeCase || !activeCase.baseline) return [];
     return computeLineDiff(
-      activeCase.baseline.output,
-      activeCase.candidate.output
+      prettyFormatIfJson(activeCase.baseline.output),
+      prettyFormatIfJson(activeCase.candidate.output)
     );
   }, [activeCase]);
 
   const sideBySideRows = useMemo(() => {
-    if (!activeCase || !activeCase.baseline) return [];
-    return computeSideBySideDiff(
-      activeCase.baseline.output,
-      activeCase.candidate.output
-    );
-  }, [activeCase]);
+    if (diffLines.length === 0) return [];
+    return computeSideBySideDiffFromLines(diffLines);
+  }, [diffLines]);
 
   const handleCopy = async (side: "baseline" | "candidate", text: string) => {
     try {
@@ -439,34 +468,52 @@ export function RunDiffInspector({
             <span className="m">p95 </span>
             <b data-kpi-metric="diff-p95">{run.p95LatencyMs}ms</b>
             {run.p95LatencyDeltaMs !== null ? (
-              <span
-                className={`ml-1 font-semibold ${
-                  run.p95LatencyMs > p95LatencyCeilingMs
-                    ? "bad"
-                    : run.p95LatencyDeltaMs < -100
-                      ? "ok"
-                      : "m"
-                }`}
-              >
-                {formatSigned(run.p95LatencyDeltaMs, "ms", 0)}
-              </span>
+              (() => {
+                const outage =
+                  (run.providerErrorCount ?? 0) > 0 && run.verdict === "FAIL";
+                const improved = run.p95LatencyDeltaMs < -100;
+                return (
+                  <span
+                    className={`ml-1 font-semibold ${
+                      run.p95LatencyMs > p95LatencyCeilingMs
+                        ? "bad"
+                        : improved && !outage
+                          ? "ok"
+                          : "m"
+                    }`}
+                  >
+                    {outage && improved
+                      ? "—"
+                      : formatSigned(run.p95LatencyDeltaMs, "ms", 0)}
+                  </span>
+                );
+              })()
             ) : null}
           </span>
           <span>
             <span className="m">Cost </span>
             <b data-kpi-metric="diff-cost">${run.costUsd.toFixed(4)}</b>
             {run.costDeltaPct !== null ? (
-              <span
-                className={`ml-1 font-semibold ${
-                  run.costDeltaPct < -5
-                    ? "ok"
-                    : run.costDeltaPct > 5
-                      ? "bad"
-                      : "m"
-                }`}
-              >
-                {formatSigned(run.costDeltaPct, "%", 1)}
-              </span>
+              (() => {
+                const outage =
+                  (run.providerErrorCount ?? 0) > 0 && run.verdict === "FAIL";
+                const improved = run.costDeltaPct < -5;
+                return (
+                  <span
+                    className={`ml-1 font-semibold ${
+                      improved && !outage
+                        ? "ok"
+                        : run.costDeltaPct > 5
+                          ? "bad"
+                          : "m"
+                    }`}
+                  >
+                    {outage && improved
+                      ? "—"
+                      : formatSigned(run.costDeltaPct, "%", 1)}
+                  </span>
+                );
+              })()
             ) : null}
           </span>
           <span>
@@ -720,7 +767,7 @@ export function RunDiffInspector({
                                 ·
                               </span>
                             </>
-                          ) : item.candidate.schemaErrors.length > 0 ? (
+                          ) : hasRealSchemaErrors(item) ? (
                             <>
                               <span className="bad font-semibold">schema</span>
                               <span className="m" aria-hidden="true">
@@ -993,7 +1040,7 @@ export function RunDiffInspector({
                       </span>
                       <span>
                         <span className="m">Schema </span>
-                        <b className="ok">
+                        <b className={activeBaseline.schemaValid ? "ok" : "bad"}>
                           {activeBaseline.schemaValid ? "Valid" : "Error"}
                         </b>
                       </span>
@@ -1009,6 +1056,9 @@ export function RunDiffInspector({
                 {/* ROW 2 RIGHT: CANDIDATE METRICS */}
                 <div className="order-6 xl:order-none px-5 py-2.5 border-b border-[var(--ln)] flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] min-w-0">
                   {(() => {
+                    const isCaseProvErr = Boolean(
+                      activeCase.candidate.providerError
+                    );
                     const latDelta = activeBaseline
                       ? activeCase.candidate.latencyMs -
                         activeBaseline.latencyMs
@@ -1030,12 +1080,14 @@ export function RunDiffInspector({
                               className={`ml-1 font-medium ${
                                 latDelta > 80
                                   ? "bad"
-                                  : latDelta < 0
+                                  : latDelta < 0 && !isCaseProvErr
                                     ? "ok"
                                     : "m"
                               }`}
                             >
-                              ({formatSigned(latDelta, "ms", 0)})
+                              {isCaseProvErr && latDelta < 0
+                                ? "(—)"
+                                : `(${formatSigned(latDelta, "ms", 0)})`}
                             </span>
                           ) : null}
                         </span>
@@ -1046,15 +1098,16 @@ export function RunDiffInspector({
                           {costDelta !== null ? (
                             <span
                               className={`ml-1 font-medium ${
-                                costDelta < 0
+                                costDelta < 0 && !isCaseProvErr
                                   ? "ok"
                                   : costDelta > 0
                                     ? "bad"
                                     : "m"
                               }`}
                             >
-                              ({costDelta >= 0 ? "+" : "−"}$
-                              {Math.abs(costDelta).toFixed(4)})
+                              {isCaseProvErr && costDelta < 0
+                                ? "(—)"
+                                : `(${costDelta >= 0 ? "+" : "−"}$${Math.abs(costDelta).toFixed(4)})`}
                             </span>
                           ) : null}
                         </span>

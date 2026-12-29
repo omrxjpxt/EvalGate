@@ -467,17 +467,6 @@ jobs:
               >
                 Policy saved
               </motion.span>
-            ) : saveError ? (
-              <motion.span
-                key="error-pill"
-                initial={{ opacity: 0, scale: 0.92, y: 2 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.94, y: -2 }}
-                transition={{ duration: 0.16, ease: EASE_APPLE }}
-                className="pill FAIL"
-              >
-                {saveError}
-              </motion.span>
             ) : null}
           </AnimatePresence>
           <button
@@ -486,7 +475,7 @@ jobs:
             disabled={saving}
             className="btn-pill"
           >
-            Reset Defaults
+            Revert Changes
           </button>
           <button
             type="button"
@@ -499,8 +488,24 @@ jobs:
         </div>
       </div>
 
+      <AnimatePresence initial={false}>
+        {saveError ? (
+          <motion.div
+            key="policy-save-error"
+            role="alert"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: EASE_APPLE }}
+            className="mt-5 px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)] break-words"
+          >
+            {saveError}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+
       {/* Two Floating Card Panels */}
-      <div className="mt-7 grid grid-cols-1 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] gap-6 items-start">
+      <div className="mt-7 grid grid-cols-1 min-[1180px]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] gap-6 items-start">
         {/* Left Floating Card: Apple-Settings-Style Grouped Policy Controls */}
         <section
           aria-label="Gate policy settings"

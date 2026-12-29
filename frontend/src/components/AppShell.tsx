@@ -18,6 +18,7 @@ import {
   switchActiveProjectBff,
 } from "@/lib/api-client";
 import { buildRunHref, buildSuiteCaseHref } from "@/lib/path-safety";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import type {
   CaseDiffStatus,
   CreateProjectResponse,
@@ -120,6 +121,14 @@ const FALLBACK_PROVIDERS: ProviderStatusItem[] = [
   },
 ];
 
+const SANDBOX_PROJECT_SLUG = "acme/codebase-ai";
+const SAFE_GEMINI_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+
+function isValidGeminiModelId(model: string): boolean {
+  const trimmed = model.trim();
+  return Boolean(trimmed) && !trimmed.includes("..") && SAFE_GEMINI_MODEL_RE.test(trimmed);
+}
+
 interface PaletteItem {
   id: string;
   section: "Views" | "Evaluation Runs" | "Golden Suite Cases";
@@ -183,8 +192,10 @@ function AppShellInner({
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIdx, setPaletteIdx] = useState(0);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const paletteDialogRef = useRef<HTMLDivElement | null>(null);
   const paletteListRef = useRef<HTMLDivElement | null>(null);
   const paletteNavSourceRef = useRef<"keyboard" | "mouse">("keyboard");
+  const runModalRef = useRef<HTMLFormElement | null>(null);
 
   const [providersStatus, setProvidersStatus] =
     useState<ProvidersStatusResponse | null>(initialProvidersStatus);
@@ -371,28 +382,19 @@ function AppShellInner({
     return () => window.removeEventListener("keydown", onGlobalKey);
   }, []);
 
-  useEffect(() => {
-    if (!paletteOpen) return;
-    const raf = requestAnimationFrame(() => {
-      paletteInputRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [paletteOpen]);
+  useDialogA11y({
+    open: paletteOpen,
+    containerRef: paletteDialogRef,
+    initialFocusRef: paletteInputRef,
+    onClose: () => setPaletteOpen(false),
+  });
 
-  useEffect(() => {
-    if (!runModalOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !e.defaultPrevented &&
-        !document.querySelector('[role="listbox"]')
-      ) {
-        setRunModalOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [runModalOpen]);
+  useDialogA11y({
+    open: runModalOpen,
+    containerRef: runModalRef,
+    onClose: () => setRunModalOpen(false),
+    disableClose: launching,
+  });
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const q = paletteQuery.trim().toLowerCase();
@@ -552,13 +554,21 @@ function AppShellInner({
     }
   };
 
+  const customGeminiModelInvalid =
+    evalProvider === "gemini" &&
+    evalCustomGeminiModel &&
+    evalModel.trim().length > 0 &&
+    !isValidGeminiModelId(evalModel);
+
   const canSubmitRun = useMemo(() => {
     if (suiteCases.length === 0) return false;
     if (!activeProviderMeta.configured) return false;
     if (!evalBranch.trim()) return false;
     if (evalProvider === "http-endpoint" && !evalTargetUrl.trim()) return false;
     if (evalProvider === "openai-compatible" && !evalModel.trim()) return false;
-    if (evalProvider === "gemini" && !evalModel.trim()) return false;
+    if (evalProvider === "gemini") {
+      if (!evalModel.trim() || !isValidGeminiModelId(evalModel)) return false;
+    }
     return true;
   }, [
     activeProviderMeta.configured,
@@ -724,7 +734,7 @@ function AppShellInner({
                             <span className="text-[13px] font-semibold text-[var(--ink)] truncate">
                               {proj.slug}
                             </span>
-                            {proj.slug === "acme/codebase-ai" ? (
+                            {proj.slug === SANDBOX_PROJECT_SLUG ? (
                               <span className="inline-flex items-center px-1.5 py-[1px] rounded-full text-[10px] font-semibold tracking-[0.02em] NEUTRAL shrink-0">
                                 Sandbox
                               </span>
@@ -857,6 +867,7 @@ function AppShellInner({
             />
 
             <motion.div
+              ref={paletteDialogRef}
               variants={MODAL_PANEL_VARIANTS}
               initial="hidden"
               animate="visible"
@@ -970,7 +981,9 @@ function AppShellInner({
                 </span>
               </div>
               <span className="tabular-nums">
-                {runs.length} runs · {suiteCases.length} cases
+                {runs.length} {runs.length === 1 ? "run" : "runs"} ·{" "}
+                {suiteCases.length}{" "}
+                {suiteCases.length === 1 ? "case" : "cases"}
               </span>
             </div>
             </motion.div>
@@ -992,19 +1005,22 @@ function AppShellInner({
               initial="hidden"
               animate="visible"
               exit="hidden"
-              onClick={() => setRunModalOpen(false)}
+              onClick={() => {
+                if (!launching) setRunModalOpen(false);
+              }}
               className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
             />
 
             <motion.form
+              ref={runModalRef}
               variants={MODAL_PANEL_VARIANTS}
               initial="hidden"
               animate="visible"
               exit="hidden"
               onSubmit={handleLaunchEval}
-              className="relative z-10 w-full max-w-[520px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+              className="relative z-10 w-full max-w-[520px] max-h-[90vh] flex flex-col rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
             >
-            <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4">
+            <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4 shrink-0">
               <div>
                 <h2
                   id="run-eval-modal-title"
@@ -1026,15 +1042,18 @@ function AppShellInner({
               </div>
               <button
                 type="button"
-                onClick={() => setRunModalOpen(false)}
+                onClick={() => {
+                  if (!launching) setRunModalOpen(false);
+                }}
+                disabled={launching}
                 aria-label="Close evaluation modal"
-                className="x2 shrink-0"
+                className="x2 shrink-0 disabled:opacity-40"
               >
                 <XIcon className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4">
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {launchError ? (
                 <div className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]">
                   {launchError}
@@ -1305,11 +1324,35 @@ function AppShellInner({
                             id="eval-gemini-custom-model"
                             type="text"
                             required
+                            aria-invalid={customGeminiModelInvalid}
                             value={evalModel}
-                            onChange={(e) => setEvalModel(e.target.value)}
+                            onChange={(e) => {
+                              setEvalModel(e.target.value);
+                              setLaunchError(null);
+                            }}
                             placeholder="e.g. gemini-4-neon, gemini-4-carbon"
-                            className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
+                            className={`w-full h-10 px-3.5 rounded-[12px] border bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors ${
+                              customGeminiModelInvalid
+                                ? "border-[var(--bad)]"
+                                : "border-[var(--ln)]"
+                            }`}
                           />
+                          {customGeminiModelInvalid ? (
+                            <p
+                              role="alert"
+                              className="text-[11.5px] text-[var(--bad)]"
+                            >
+                              Model ID must start with a letter/digit and
+                              contain only letters, digits, <code>.</code>,{" "}
+                              <code>_</code>, or <code>-</code> (no{" "}
+                              <code>..</code>).
+                            </p>
+                          ) : (
+                            <p className="text-[11.5px] text-[var(--mut)]">
+                              Letters, digits, <code>.</code>, <code>_</code>,
+                              or <code>-</code> only (max 120 chars).
+                            </p>
+                          )}
                         </motion.div>
                       ) : null}
                     </AnimatePresence>

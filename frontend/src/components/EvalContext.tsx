@@ -112,6 +112,11 @@ export function EvalProvider({
     null
   );
   const streamsRef = useRef<Map<string, EventSource>>(new Map());
+  const retryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
+  const retryAttemptsRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     setRuns(initialRuns);
@@ -122,10 +127,17 @@ export function EvalProvider({
   }, [initialCounts]);
 
   useEffect(() => {
+    mountedRef.current = true;
     const streams = streamsRef.current;
+    const timers = retryTimersRef.current;
+    const attempts = retryAttemptsRef.current;
     return () => {
+      mountedRef.current = false;
       streams.forEach((es) => es.close());
       streams.clear();
+      timers.forEach((t) => clearTimeout(t));
+      timers.clear();
+      attempts.clear();
     };
   }, []);
 
@@ -148,6 +160,12 @@ export function EvalProvider({
       if (!isValidResourceId(runId)) return;
       if (streamsRef.current.has(runId)) return;
 
+      const existingTimer = retryTimersRef.current.get(runId);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        retryTimersRef.current.delete(runId);
+      }
+
       const es = new EventSource(
         `/api/runs/${encodeURIComponent(runId)}/stream`
       );
@@ -160,7 +178,17 @@ export function EvalProvider({
         }
       };
 
+      const clearRetry = () => {
+        const timer = retryTimersRef.current.get(runId);
+        if (timer) {
+          clearTimeout(timer);
+          retryTimersRef.current.delete(runId);
+        }
+        retryAttemptsRef.current.delete(runId);
+      };
+
       es.addEventListener("progress", (ev: MessageEvent<string>) => {
+        retryAttemptsRef.current.delete(runId);
         try {
           const data = JSON.parse(ev.data) as {
             evaluatedCases?: number;
@@ -201,6 +229,7 @@ export function EvalProvider({
       });
 
       const handleTerminal = async () => {
+        clearRetry();
         closeStream();
         await refreshRuns();
         router.refresh();
@@ -216,11 +245,35 @@ export function EvalProvider({
 
       es.onerror = () => {
         closeStream();
-        void refreshRuns();
+        if (!mountedRef.current) return;
+        const attempt = (retryAttemptsRef.current.get(runId) ?? 0) + 1;
+        if (attempt <= 4) {
+          retryAttemptsRef.current.set(runId, attempt);
+          const delayMs = Math.min(10_000, 1000 * 2 ** (attempt - 1));
+          const timer = setTimeout(() => {
+            retryTimersRef.current.delete(runId);
+            if (mountedRef.current) {
+              subscribeToRunStream(runId);
+            }
+          }, delayMs);
+          retryTimersRef.current.set(runId, timer);
+        } else {
+          retryAttemptsRef.current.delete(runId);
+          void refreshRuns();
+        }
       };
     },
     [refreshRuns, router]
   );
+
+  // Subscribe on mount to any real SSR-loaded RUNNING runs (skip static demo canary).
+  useEffect(() => {
+    for (const run of initialRuns) {
+      if (run.verdict === "RUNNING" && run.id !== "run-canary-43") {
+        subscribeToRunStream(run.id);
+      }
+    }
+  }, [initialRuns, subscribeToRunStream]);
 
   const launchEvalRun = useCallback(
     async ({
@@ -273,10 +326,24 @@ export function EvalProvider({
         subscribeToRunStream(preparedRun.id);
         return { ok: true, run: preparedRun };
       } catch (err) {
-        const message =
-          err instanceof ApiClientError
-            ? err.message
-            : "Failed to trigger evaluation run.";
+        let message = "Failed to trigger evaluation run.";
+        if (err instanceof ApiClientError) {
+          if (err.details.length > 0) {
+            const detailText = err.details
+              .map((d) => {
+                if (typeof d === "string") return d;
+                if (d && typeof d === "object" && "message" in d) {
+                  return String((d as { message?: unknown }).message ?? "");
+                }
+                return "";
+              })
+              .filter(Boolean)
+              .join(" ");
+            message = detailText ? `${err.message} (${detailText})` : err.message;
+          } else {
+            message = err.message;
+          }
+        }
         return { ok: false, error: message };
       }
     },

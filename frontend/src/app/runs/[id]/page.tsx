@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, unstable_rethrow } from "next/navigation";
 import { BackendUnavailableCard } from "@/components/BackendUnavailableCard";
 import { RunDiffInspector } from "@/components/RunDiffInspector";
 import {
@@ -9,6 +9,7 @@ import {
   requireServerPageAuth,
 } from "@/lib/api-server";
 import { isValidResourceId } from "@/lib/path-safety";
+import type { GatePolicy, RunDetailResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -26,31 +27,35 @@ export default async function RunDetailPage({
   }
   const { case: initialCaseId, project: queryProject } = await searchParams;
 
+  let detail: RunDetailResponse | null = null;
+  let policy: GatePolicy | null = null;
+
   try {
     const activeSlug = await getActiveServerProjectSlug(queryProject);
-    const [detail, policy] = await Promise.all([
+    [detail, policy] = await Promise.all([
       fetchRunDetail(id, { projectSlug: activeSlug }),
       fetchGatePolicy(activeSlug),
     ]);
-
-    if (!detail) {
-      notFound();
-    }
-
-    return (
-      <RunDiffInspector
-        run={detail.run}
-        outcomeTrack={detail.outcomeTrack}
-        comparisons={detail.comparisons}
-        p95LatencyCeilingMs={policy.p95LatencyCeilingMs}
-        initialCaseId={initialCaseId}
-      />
-    );
   } catch (err) {
+    unstable_rethrow(err);
     const message =
       err instanceof BackendFetchError
         ? err.message
         : "Could not load evaluation diff details from the EvalGate backend.";
     return <BackendUnavailableCard message={message} />;
   }
+
+  if (!detail || !policy) {
+    notFound();
+  }
+
+  return (
+    <RunDiffInspector
+      run={detail.run}
+      outcomeTrack={detail.outcomeTrack}
+      comparisons={detail.comparisons}
+      p95LatencyCeilingMs={policy.p95LatencyCeilingMs}
+      initialCaseId={initialCaseId}
+    />
+  );
 }

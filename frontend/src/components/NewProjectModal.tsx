@@ -9,6 +9,7 @@ import {
   MODAL_PANEL_VARIANTS,
 } from "@/lib/motion";
 import { isValidProjectSlug } from "@/lib/path-safety";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import type { CreateProjectResponse } from "@/lib/types";
 import { ArrowRightIcon, CheckIcon, CopyIcon, XIcon } from "./icons";
 
@@ -23,24 +24,32 @@ export function NewProjectModal({
 }) {
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
   const [defaultBranch, setDefaultBranch] = useState("main");
   const [suiteSlug, setSuiteSlug] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreateProjectResponse | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  const handleDismiss = () => {
+    if (submitting) return;
+    if (created) {
+      onCreated(created);
+    } else {
+      onClose();
+    }
+  };
+
+  useDialogA11y({
+    open,
+    containerRef: dialogRef,
+    onClose: handleDismiss,
+    disableClose: submitting,
+  });
 
   useEffect(() => {
     return () => {
@@ -56,11 +65,13 @@ export function NewProjectModal({
       }
       setSlug("");
       setName("");
+      setNameTouched(false);
       setDefaultBranch("main");
       setSuiteSlug("");
       setError(null);
       setCreated(null);
       setCopied(false);
+      setCopyError(null);
       setSubmitting(false);
     }
   }, [open]);
@@ -138,10 +149,14 @@ export function NewProjectModal({
     }
     if (ok) {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      setCopyError(null);
       setCopied(true);
       copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
     } else {
       setCopied(false);
+      setCopyError(
+        "Clipboard unavailable — select the key above and copy manually."
+      );
     }
   };
 
@@ -159,18 +174,19 @@ export function NewProjectModal({
             initial="hidden"
             animate="visible"
             exit="hidden"
-            onClick={onClose}
+            onClick={handleDismiss}
             className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[4px]"
           />
 
           <motion.div
+            ref={dialogRef}
             variants={MODAL_PANEL_VARIANTS}
             initial="hidden"
             animate="visible"
             exit="hidden"
-            className="relative z-10 w-full max-w-[490px] rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+            className="relative z-10 w-full max-w-[490px] max-h-[90vh] flex flex-col rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
           >
-            <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4">
+            <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4 shrink-0">
               <div>
                 <h2
                   id="new-project-modal-title"
@@ -258,6 +274,12 @@ export function NewProjectModal({
                       </button>
                     </div>
 
+                    {copyError ? (
+                      <p role="status" className="text-[12px] text-[var(--bad)]">
+                        {copyError}
+                      </p>
+                    ) : null}
+
                     <p className="text-[12px] text-[var(--mut)] leading-[1.45]">
                       Store this key as <code>EVALGATE_API_KEY</code> in your
                       repository&apos;s GitHub Actions secrets. EvalGate stores
@@ -314,8 +336,11 @@ export function NewProjectModal({
                       onChange={(e) => {
                         const val = e.target.value;
                         setSlug(val);
-                        if (!name && val.includes("/")) {
-                          setName(val.split("/")[1] ?? "");
+                        if (!nameTouched) {
+                          const repoPart = val.includes("/")
+                            ? (val.split("/").slice(1).join("/") ?? "")
+                            : "";
+                          setName(repoPart);
                         }
                       }}
                       placeholder="acme/support-agent"
@@ -336,7 +361,10 @@ export function NewProjectModal({
                         type="text"
                         required
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => {
+                          setNameTouched(true);
+                          setName(e.target.value);
+                        }}
                         placeholder="Support Agent"
                         className="w-full h-10 px-3.5 rounded-[12px] border border-[var(--ln)] bg-[var(--cd)] text-[13.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors"
                       />

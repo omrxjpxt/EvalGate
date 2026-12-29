@@ -115,7 +115,7 @@ function getRuleTagsForRun(
       tone: "FAIL",
     });
   }
-  if (run.schemaErrors > 0) {
+  if (run.schemaErrors > 0 && provErrors === 0) {
     tags.push({
       label: `${run.schemaErrors} schema err`,
       tone: "FAIL",
@@ -173,7 +173,7 @@ export function RunsExplorer({
   const [tab, setTab] = useState<RunFilterTab>("all");
   const [query, setQuery] = useState("");
   const [selectedRunId, setSelectedRunId] = useState<string>(
-    () => runs.find((r) => r.id === "run-pr-42")?.id ?? runs[0]?.id ?? ""
+    () => runs[0]?.id ?? ""
   );
 
   const lastTriggeredIdRef = useRef<string | null>(null);
@@ -443,9 +443,15 @@ export function RunsExplorer({
           ) : (
             filteredRuns.map((run, idx) => {
               const isSelected = selectedRun?.id === run.id;
+              const isProviderOutage =
+                (run.providerErrorCount ?? 0) > 0 && run.verdict === "FAIL";
               const passTone = deltaTone(run.passRateDelta, false, 0);
-              const latTone = deltaTone(run.p95LatencyDeltaMs, true, 100);
-              const costTone = deltaTone(run.costDeltaPct, true, 5);
+              const rawLatTone = deltaTone(run.p95LatencyDeltaMs, true, 100);
+              const latTone =
+                isProviderOutage && rawLatTone === "ok" ? "" : rawLatTone;
+              const rawCostTone = deltaTone(run.costDeltaPct, true, 5);
+              const costTone =
+                isProviderOutage && rawCostTone === "ok" ? "" : rawCostTone;
               const compactWhen = run.completedAt.startsWith("Running · ")
                 ? run.completedAt.replace("Running · ", "")
                 : run.completedAt.replace(/ ago$/, "");
@@ -525,7 +531,9 @@ export function RunsExplorer({
                   <div className="nm x">
                     <b>{run.p95LatencyMs}ms</b>
                     <i className={latTone}>
-                      {formatSigned(run.p95LatencyDeltaMs, "ms", 0)}
+                      {isProviderOutage && rawLatTone === "ok"
+                        ? "—"
+                        : formatSigned(run.p95LatencyDeltaMs, "ms", 0)}
                     </i>
                   </div>
 
@@ -533,7 +541,9 @@ export function RunsExplorer({
                   <div className="nm x">
                     <b>${run.costUsd.toFixed(4)}</b>
                     <i className={costTone}>
-                      {formatSigned(run.costDeltaPct, "%", 1)}
+                      {isProviderOutage && rawCostTone === "ok"
+                        ? "—"
+                        : formatSigned(run.costDeltaPct, "%", 1)}
                     </i>
                   </div>
 
@@ -673,16 +683,22 @@ export function RunsExplorer({
                       suffix="ms"
                     />
                   </b>
-                  <i
-                    className={
-                      deltaTone(selectedRun.p95LatencyDeltaMs, true, 100) ||
-                      "mut"
-                    }
-                  >
-                    {selectedRun.p95LatencyDeltaMs === null
-                      ? "baseline"
-                      : formatSigned(selectedRun.p95LatencyDeltaMs, "ms", 0)}
-                  </i>
+                  {(() => {
+                    const outage =
+                      (selectedRun.providerErrorCount ?? 0) > 0 &&
+                      selectedRun.verdict === "FAIL";
+                    const t = deltaTone(selectedRun.p95LatencyDeltaMs, true, 100);
+                    return (
+                      <i className={outage && t === "ok" ? "mut" : t || "mut"}>
+                        {selectedRun.p95LatencyDeltaMs === null ||
+                        (outage && t === "ok")
+                          ? selectedRun.p95LatencyDeltaMs === null
+                            ? "baseline"
+                            : "—"
+                          : formatSigned(selectedRun.p95LatencyDeltaMs, "ms", 0)}
+                      </i>
+                    );
+                  })()}
                 </div>
                 <div>
                   <small>Est. cost</small>
@@ -693,15 +709,22 @@ export function RunsExplorer({
                       prefix="$"
                     />
                   </b>
-                  <i
-                    className={
-                      deltaTone(selectedRun.costDeltaPct, true, 5) || "mut"
-                    }
-                  >
-                    {selectedRun.costDeltaPct === null
-                      ? "baseline"
-                      : formatSigned(selectedRun.costDeltaPct, "%", 1)}
-                  </i>
+                  {(() => {
+                    const outage =
+                      (selectedRun.providerErrorCount ?? 0) > 0 &&
+                      selectedRun.verdict === "FAIL";
+                    const t = deltaTone(selectedRun.costDeltaPct, true, 5);
+                    return (
+                      <i className={outage && t === "ok" ? "mut" : t || "mut"}>
+                        {selectedRun.costDeltaPct === null ||
+                        (outage && t === "ok")
+                          ? selectedRun.costDeltaPct === null
+                            ? "baseline"
+                            : "—"
+                          : formatSigned(selectedRun.costDeltaPct, "%", 1)}
+                      </i>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -715,7 +738,10 @@ export function RunsExplorer({
                 >
                   {/* N cases label + .st barcode */}
                   <div className="lb">
-                    <span>{selectedRun.totalCases} cases</span>
+                    <span>
+                      {selectedRun.totalCases}{" "}
+                      {selectedRun.totalCases === 1 ? "case" : "cases"}
+                    </span>
                     <span className="m font-normal">
                       {selectedRun.passedCases}/{selectedRun.totalCases} passed
                     </span>

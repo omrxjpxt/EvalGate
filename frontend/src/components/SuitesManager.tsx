@@ -20,6 +20,7 @@ import {
   REFACTOR_PLAN_SCHEMA,
   SECURITY_AUDIT_SCHEMA,
 } from "@/lib/schema-templates";
+import { useDialogA11y } from "@/lib/useDialogA11y";
 import type {
   ContractType,
   DatasetVersionInfo,
@@ -106,6 +107,7 @@ export function SuitesManager({
 
   const [jsonlInput, setJsonlInput] = useState("");
   const [jsonlServerError, setJsonlServerError] = useState<string | null>(null);
+  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSyncedInitialIdRef = useRef<string | undefined>(initialSelectedId);
@@ -150,21 +152,13 @@ export function SuitesManager({
     };
   }, []);
 
-  useEffect(() => {
-    if (!drawerOpen) return;
-    closeButtonRef.current?.focus();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !e.defaultPrevented &&
-        !document.querySelector('[role="listbox"]')
-      ) {
-        setDrawerOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerOpen]);
+  useDialogA11y({
+    open: drawerOpen,
+    containerRef: drawerPanelRef,
+    initialFocusRef: closeButtonRef,
+    onClose: () => setDrawerOpen(false),
+    disableClose: saving,
+  });
 
   const handleSelectVersion = async (nextVersion: string) => {
     setVersion(nextVersion);
@@ -311,6 +305,17 @@ export function SuitesManager({
     return { parsed, errors, totalNonEmpty: lines.length };
   }, [jsonlInput, nextBaseId, version]);
 
+  const jsonlBytes = useMemo(
+    () => new TextEncoder().encode(jsonlInput).length,
+    [jsonlInput]
+  );
+  const jsonlOversized = jsonlBytes > 1024 * 1024;
+  const canImportJsonl =
+    jsonlPreview.parsed.length > 0 &&
+    jsonlPreview.errors.length === 0 &&
+    !jsonlOversized &&
+    !saving;
+
   const openDrawer = (mode: DrawerMode) => {
     setDrawerMode(mode);
     setFormError(null);
@@ -393,11 +398,7 @@ export function SuitesManager({
   };
 
   const handleImportJsonl = async () => {
-    if (jsonlPreview.parsed.length === 0 || saving) return;
-    if (new TextEncoder().encode(jsonlInput).length > 1024 * 1024) {
-      setJsonlServerError("JSONL payload exceeds 1 MiB maximum import size.");
-      return;
-    }
+    if (!canImportJsonl) return;
     setSaving(true);
     setJsonlServerError(null);
 
@@ -568,6 +569,33 @@ export function SuitesManager({
         <div className="card list" role="list" aria-label="Golden test cases">
           {loadingVersion ? (
             <p className="m p-6">Loading {version} test cases…</p>
+          ) : activeVersionCases.length === 0 ? (
+            <div className="p-8 space-y-3">
+              <div className="text-[15px] font-bold text-[var(--ink)]">
+                No golden test cases in {version} yet
+              </div>
+              <p className="m text-[13.5px] leading-[1.5] max-w-[460px]">
+                Add your first test case manually or bulk-import JSONL rows to
+                enable evaluations and merge gates for{" "}
+                <code>{suiteMeta.slug}</code>.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => openDrawer("single")}
+                  className="cta"
+                >
+                  Add test case
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDrawer("jsonl")}
+                  className="btn-pill"
+                >
+                  Import JSONL
+                </button>
+              </div>
+            </div>
           ) : filteredCases.length === 0 ? (
             <p className="m p-6">No test cases match this filter.</p>
           ) : (
@@ -752,11 +780,14 @@ export function SuitesManager({
               initial="hidden"
               animate="visible"
               exit="hidden"
-              onClick={() => setDrawerOpen(false)}
+              onClick={() => {
+                if (!saving) setDrawerOpen(false);
+              }}
               className="fixed inset-0 bg-[rgba(20,24,40,0.28)] backdrop-blur-[3px]"
             />
 
             <motion.div
+              ref={drawerPanelRef}
               variants={DRAWER_PANEL_VARIANTS}
               initial="hidden"
               animate="visible"
@@ -840,10 +871,14 @@ export function SuitesManager({
                   ) : null}
 
                   <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-case-title"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Case Title
                     </label>
                     <input
+                      id="suite-case-title"
                       type="text"
                       value={formTitle}
                       onChange={(e) => setFormTitle(e.target.value)}
@@ -854,10 +889,14 @@ export function SuitesManager({
 
                   <div className="grid grid-cols-1 sm:grid-cols-[1.05fr_0.85fr_1.2fr] gap-2.5">
                     <div className="space-y-1.5 min-w-0">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      <label
+                        htmlFor="suite-case-category"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
                         Category
                       </label>
                       <MonochromeSelect
+                        id="suite-case-category"
                         ariaLabel="Test case category"
                         value={formCategory}
                         onChange={(val) =>
@@ -877,10 +916,14 @@ export function SuitesManager({
                     </div>
 
                     <div className="space-y-1.5 min-w-0">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      <label
+                        htmlFor="suite-case-weight"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
                         Weight
                       </label>
                       <MonochromeSelect
+                        id="suite-case-weight"
                         ariaLabel="Test case weight"
                         value={formWeight}
                         onChange={(val) =>
@@ -896,10 +939,14 @@ export function SuitesManager({
                     </div>
 
                     <div className="space-y-1.5 min-w-0">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      <label
+                        htmlFor="suite-case-contract"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
                         Contract
                       </label>
                       <MonochromeSelect
+                        id="suite-case-contract"
                         ariaLabel="Output contract"
                         value={formContract}
                         onChange={(val) => setFormContract(val as ContractType)}
@@ -916,10 +963,14 @@ export function SuitesManager({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-case-question"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Question / Prompt
                     </label>
                     <textarea
+                      id="suite-case-question"
                       rows={3}
                       value={formQuestion}
                       onChange={(e) => setFormQuestion(e.target.value)}
@@ -929,10 +980,14 @@ export function SuitesManager({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-case-facts"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Expected Facts (one per line)
                     </label>
                     <textarea
+                      id="suite-case-facts"
                       rows={3}
                       value={formExpectedFacts}
                       onChange={(e) => setFormExpectedFacts(e.target.value)}
@@ -942,10 +997,14 @@ export function SuitesManager({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-case-context"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Target Context Paths
                     </label>
                     <input
+                      id="suite-case-context"
                       type="text"
                       value={formContextHint}
                       onChange={(e) => setFormContextHint(e.target.value)}
@@ -955,10 +1014,14 @@ export function SuitesManager({
 
                   {formContract === "JSON Schema" ? (
                     <div className="space-y-1.5">
-                      <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                      <label
+                        htmlFor="suite-case-schema"
+                        className="block text-[13px] font-semibold text-[var(--ink)]"
+                      >
                         JSON Schema Contract
                       </label>
                       <textarea
+                        id="suite-case-schema"
                         rows={6}
                         value={formSchema}
                         onChange={(e) => setFormSchema(e.target.value)}
@@ -968,10 +1031,14 @@ export function SuitesManager({
                   ) : null}
 
                   <div className="space-y-1.5">
-                    <label className="block text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-case-rubric"
+                      className="block text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Judge Rubric
                     </label>
                     <textarea
+                      id="suite-case-rubric"
                       rows={2}
                       value={formRubric}
                       onChange={(e) => setFormRubric(e.target.value)}
@@ -1010,10 +1077,34 @@ export function SuitesManager({
                     </div>
                   ) : null}
 
+                  {jsonlOversized ? (
+                    <div
+                      role="alert"
+                      className="px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)]"
+                    >
+                      JSONL payload exceeds 1 MiB maximum import size (
+                      {(jsonlBytes / 1024).toFixed(0)} KiB).
+                    </div>
+                  ) : null}
+
+                  {jsonlPreview.errors.length > 0 ? (
+                    <div
+                      role="alert"
+                      className="px-4 py-2.5 rounded-[12px] bg-[var(--wnb)] text-[13px] font-medium text-[var(--wn)]"
+                    >
+                      Fix {jsonlPreview.errors.length} invalid{" "}
+                      {jsonlPreview.errors.length === 1 ? "line" : "lines"}{" "}
+                      before importing.
+                    </div>
+                  ) : null}
+
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 min-w-0">
-                    <span className="text-[13px] font-semibold text-[var(--ink)]">
+                    <label
+                      htmlFor="suite-jsonl-input"
+                      className="text-[13px] font-semibold text-[var(--ink)]"
+                    >
                       Paste JSONL Rows
-                    </span>
+                    </label>
                     <button
                       type="button"
                       onClick={() => setJsonlInput(SAMPLE_JSONL)}
@@ -1024,6 +1115,7 @@ export function SuitesManager({
                   </div>
 
                   <textarea
+                    id="suite-jsonl-input"
                     rows={8}
                     value={jsonlInput}
                     onChange={(e) => {
@@ -1086,7 +1178,7 @@ export function SuitesManager({
                   <button
                     type="button"
                     onClick={handleImportJsonl}
-                    disabled={jsonlPreview.parsed.length === 0 || saving}
+                    disabled={!canImportJsonl}
                     className="cta"
                   >
                     {saving

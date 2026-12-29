@@ -255,14 +255,31 @@ function alignHunk(
 }
 
 /**
- * Aligns line-level diff hunks into synchronized side-by-side rows so
- * baseline and candidate edits stay vertically aligned across panes.
+ * Pretty-print valid JSON object/array outputs before line-level diffing so
+ * minified vs formatted JSON payloads compare cleanly.
  */
-export function computeSideBySideDiff(
-  baselineText: string,
-  candidateText: string
+export function prettyFormatIfJson(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) {
+    return text;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch {
+    // Non-JSON prose or malformed output stays verbatim.
+  }
+  return text;
+}
+
+/**
+ * Aligns precomputed line-level diff hunks into synchronized side-by-side rows.
+ */
+export function computeSideBySideDiffFromLines(
+  diffLines: DiffLine[]
 ): SideBySideDiffRow[] {
-  const diffLines = computeLineDiff(baselineText, candidateText);
   const rows: SideBySideDiffRow[] = [];
 
   let idx = 0;
@@ -294,4 +311,17 @@ export function computeSideBySideDiff(
   }
 
   return rows;
+}
+
+/**
+ * Aligns line-level diff hunks into synchronized side-by-side rows so
+ * baseline and candidate edits stay vertically aligned across panes.
+ */
+export function computeSideBySideDiff(
+  baselineText: string,
+  candidateText: string
+): SideBySideDiffRow[] {
+  return computeSideBySideDiffFromLines(
+    computeLineDiff(baselineText, candidateText)
+  );
 }

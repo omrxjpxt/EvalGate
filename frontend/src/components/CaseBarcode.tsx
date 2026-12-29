@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import { EASE_APPLE } from "@/lib/motion";
@@ -24,6 +24,19 @@ export function CaseBarcode({
   tooltipPlacement?: "top" | "bottom";
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const dismiss = () => setHoveredIdx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+    };
+    window.addEventListener("evalgate:overlay-open", dismiss);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("evalgate:overlay-open", dismiss);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
 
   return (
     <div
@@ -156,7 +169,7 @@ export function CaseBarcode({
                   onFocus={() => setHoveredIdx(idx)}
                   onBlur={() => setHoveredIdx(null)}
                   onClick={() => onSelectCase(tick.caseId)}
-                  className="block w-full focus:outline-none"
+                  className="block w-full rounded-[2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--acc)] focus-visible:outline-offset-2"
                 >
                   {barInner}
                 </button>
@@ -167,7 +180,7 @@ export function CaseBarcode({
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onFocus={() => setHoveredIdx(idx)}
                   onBlur={() => setHoveredIdx(null)}
-                  className="block w-full focus:outline-none"
+                  className="block w-full rounded-[2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--acc)] focus-visible:outline-offset-2"
                 >
                   {barInner}
                 </Link>
