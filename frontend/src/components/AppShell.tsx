@@ -134,6 +134,7 @@ function AppShellInner({
   projectMeta,
   initialProjects,
   isOperator: initialIsOperator,
+  isAuthenticated,
   suiteCases,
   initialProvidersStatus,
   children,
@@ -141,6 +142,7 @@ function AppShellInner({
   projectMeta: ProjectMeta;
   initialProjects: ProjectSummary[];
   isOperator: boolean;
+  isAuthenticated: boolean;
   suiteCases: GoldenTestCase[];
   initialProvidersStatus: ProvidersStatusResponse | null;
   children: React.ReactNode;
@@ -155,7 +157,25 @@ function AppShellInner({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as {
+        required?: boolean;
+      } | null;
+      if (data?.required) {
+        router.replace("/login");
+      }
+      router.refresh();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
 
@@ -791,6 +811,17 @@ function AppShellInner({
 
         <span className="sp" />
 
+        {isAuthenticated ? (
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            disabled={signingOut}
+            className="btn-pill text-[13px] py-2 px-3.5"
+          >
+            {signingOut ? "Signing out…" : "Sign out"}
+          </button>
+        ) : null}
+
         <button type="button" onClick={openRunModal} className="cta">
           Run eval
         </button>
@@ -1358,6 +1389,7 @@ export function AppShell({
   projectMeta,
   initialProjects = [],
   isOperator = false,
+  isAuthenticated = false,
   initialRuns,
   initialCounts,
   initialCases,
@@ -1367,6 +1399,7 @@ export function AppShell({
   projectMeta: ProjectMeta;
   initialProjects?: ProjectSummary[];
   isOperator?: boolean;
+  isAuthenticated?: boolean;
   initialRuns: EvalRun[];
   initialCounts: RunFilterCounts | null;
   initialCases: GoldenTestCase[];
@@ -1384,6 +1417,7 @@ export function AppShell({
         projectMeta={projectMeta}
         initialProjects={initialProjects}
         isOperator={isOperator}
+        isAuthenticated={isAuthenticated}
         suiteCases={initialCases}
         initialProvidersStatus={initialProvidersStatus}
       >

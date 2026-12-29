@@ -5,7 +5,7 @@ import re
 from pydantic import Field, field_validator
 
 from app.core.security import is_valid_project_slug
-from app.schemas.common import CamelModel
+from app.schemas.common import CamelModel, StrictCamelModel
 
 _BRANCH_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,120}$")
 _SUITE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
@@ -38,7 +38,7 @@ class ProjectListResponse(CamelModel):
     is_operator: bool = False
 
 
-class CreateProjectRequest(CamelModel):
+class CreateProjectRequest(StrictCamelModel):
     slug: str = Field(min_length=3, max_length=129)
     name: str = Field(min_length=1, max_length=120)
     default_branch: str = Field(default="main", min_length=1, max_length=120)

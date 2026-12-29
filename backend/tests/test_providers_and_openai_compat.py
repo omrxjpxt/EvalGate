@@ -194,9 +194,123 @@ async def test_openai_compatible_provider_parsing_ssrf_and_local_opt_in(
     # Production environment forcibly disables EVALGATE_ALLOW_LOCAL_TARGETS.
     prod_settings = Settings(
         environment="production",
+        cors_allow_origins=["https://evalgate.example.com"],
         evalgate_allow_local_targets=True,
         allow_insecure_target_http=True,
     )
     assert prod_settings.evalgate_allow_local_targets is False
     assert prod_settings.allow_local_targets is False
     assert prod_settings.allow_insecure_target_http is False
+
+
+async def test_openai_compatible_binds_api_key_strictly_to_configured_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _public_dns(host: str, port: int, family: int = 0, type: int = 0) -> list[object]:
+        ip = "127.0.0.1" if host == "127.0.0.1" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
+
+    settings = get_settings()
+    fake_key = "".join(["sk", "-OriginBoundSecretKey1234567890abcd"])
+    monkeypatch.setattr(settings, "environment", "development")
+    monkeypatch.setattr(settings, "evalgate_allow_local_targets", False)
+    monkeypatch.setattr(settings, "openai_api_key", SecretStr(fake_key))
+    monkeypatch.setattr(settings, "openai_compatible_api_key", SecretStr(""))
+    monkeypatch.setattr(settings, "openai_compatible_base_url", "https://gateway.example.com/v1")
+
+    provider = OpenAICompatibleProvider()
+    ok_payload = {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+
+    # Matching configured origin (even with uppercase host / explicit :443) receives key.
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.post("https://93.184.216.34/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=ok_payload)
+        )
+        await provider.generate(
+            case_key="TC-001",
+            title="Same origin",
+            category="citations",
+            question="Q",
+            context_hint="src/",
+            expected_facts=[],
+            contract_type="Grounded Prose",
+            json_schema=None,
+            model="gpt-4o-mini",
+            chunking="default",
+            branch="main",
+            commit_sha="orig01",
+            target_url="https://GATEWAY.EXAMPLE.COM:443/v1",
+        )
+        assert route.calls[0].request.headers.get("authorization") == f"Bearer {fake_key}"
+
+    # Different host MUST receive zero Authorization header.
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.post("https://93.184.216.34/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=ok_payload)
+        )
+        await provider.generate(
+            case_key="TC-002",
+            title="Evil host",
+            category="citations",
+            question="Q",
+            context_hint="src/",
+            expected_facts=[],
+            contract_type="Grounded Prose",
+            json_schema=None,
+            model="gpt-4o-mini",
+            chunking="default",
+            branch="main",
+            commit_sha="orig02",
+            target_url="https://attacker.example.com/v1",
+        )
+        assert "authorization" not in route.calls[0].request.headers
+
+    # Different port on same host MUST receive zero Authorization header.
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.post("https://93.184.216.34:8443/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=ok_payload)
+        )
+        await provider.generate(
+            case_key="TC-003",
+            title="Wrong port",
+            category="citations",
+            question="Q",
+            context_hint="src/",
+            expected_facts=[],
+            contract_type="Grounded Prose",
+            json_schema=None,
+            model="gpt-4o-mini",
+            chunking="default",
+            branch="main",
+            commit_sha="orig03",
+            target_url="https://gateway.example.com:8443/v1",
+        )
+        assert "authorization" not in route.calls[0].request.headers
+
+    # Local loopback target MUST receive zero Authorization header even when key is set.
+    monkeypatch.setattr(settings, "evalgate_allow_local_targets", True)
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.post("http://127.0.0.1:11434/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=ok_payload)
+        )
+        await provider.generate(
+            case_key="TC-004",
+            title="Local Ollama",
+            category="citations",
+            question="Q",
+            context_hint="src/",
+            expected_facts=[],
+            contract_type="Grounded Prose",
+            json_schema=None,
+            model="llama3.2",
+            chunking="default",
+            branch="main",
+            commit_sha="orig04",
+            target_url="http://127.0.0.1:11434/v1",
+        )
+        assert "authorization" not in route.calls[0].request.headers

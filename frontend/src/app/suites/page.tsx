@@ -6,6 +6,7 @@ import {
   fetchSuiteCases,
   fetchSuiteVersions,
   getActiveServerProjectSlug,
+  requireServerPageAuth,
 } from "@/lib/api-server";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ export default async function SuitesPage({
 }: {
   searchParams: Promise<{ case?: string; project?: string }>;
 }) {
+  await requireServerPageAuth();
   const { case: initialCaseId, project: queryProject } = await searchParams;
 
   try {

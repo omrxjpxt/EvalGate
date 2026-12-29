@@ -14,6 +14,17 @@ class CamelModel(BaseModel):
     )
 
 
+class StrictCamelModel(CamelModel):
+    """Base request DTO rejecting unknown fields to prevent mass assignment."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        from_attributes=True,
+        extra="forbid",
+    )
+
+
 class ErrorDetail(CamelModel):
     code: str
     message: str

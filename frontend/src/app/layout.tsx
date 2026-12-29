@@ -10,6 +10,7 @@ import {
   fetchRunsList,
   fetchSuiteCases,
   getActiveServerProjectSlug,
+  getServerSessionStatus,
 } from "@/lib/api-server";
 import { FALLBACK_PROJECT_META } from "@/lib/schema-templates";
 import type {
@@ -46,6 +47,19 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const session = await getServerSessionStatus();
+  if (session.required && !session.authenticated) {
+    return (
+      <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+        <body className="antialiased">
+          <MotionProvider>
+            <main className="min-h-screen">{children}</main>
+          </MotionProvider>
+        </body>
+      </html>
+    );
+  }
+
   let projectMeta: ProjectMeta = FALLBACK_PROJECT_META;
   let projects: ProjectSummary[] = [];
   let isOperator = false;
@@ -96,6 +110,7 @@ export default async function RootLayout({
             projectMeta={projectMeta}
             initialProjects={projects}
             isOperator={isOperator}
+            isAuthenticated={session.authenticated}
             initialRuns={initialRuns}
             initialCounts={initialCounts}
             initialCases={initialCases}

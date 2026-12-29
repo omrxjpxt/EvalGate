@@ -29,14 +29,40 @@ _AWS_IPV6_METADATA = ipaddress.ip_address("fd00:ec2::254")
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Authorization:\s*Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization:\s*Basic\s+)[A-Za-z0-9+/=._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"((?:x-api-key|x-goog-api-key)(?:[\"']?\s*[:=]\s*[\"']?))[^\s\"',}]+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{16,}", re.IGNORECASE), "Basic [REDACTED]"),
+    (
+        re.compile(
+            r"([?&](?:key|api_key|apiKey|token|access_token)=)[^&#\s\"'<>]+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "[REDACTED]"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), "[REDACTED]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
     (re.compile(r"\beg_live_[A-Za-z0-9_\-]+"), "[REDACTED]"),
     (
-        re.compile(r"((?:postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/]+:)[^@\s/]+(@)"),
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "[REDACTED]",
+    ),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED]"),
+    (
+        re.compile(
+            r"((?:https?|postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/@\"']*:)[^@\s/\"']+(@)",
+            re.IGNORECASE,
+        ),
         r"\1[REDACTED]\2",
     ),
 )
@@ -113,11 +139,18 @@ def _is_blocked_ip(ip_str: str, *, allow_private_and_loopback: bool) -> bool:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
 
-    if addr.is_link_local or addr.is_multicast or addr.is_unspecified or addr == _AWS_IPV6_METADATA:
+    if (
+        addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+        or bool(getattr(addr, "is_site_local", False))
+        or addr == _AWS_IPV6_METADATA
+    ):
         return True
 
     if not allow_private_and_loopback:
-        if addr.is_loopback or addr.is_private or addr.is_reserved:
+        if addr.is_loopback or addr.is_private or not addr.is_global:
             return True
         if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK:
             return True
@@ -174,8 +207,10 @@ def _validate_url(
     else:
         try:
             addrinfo = socket.getaddrinfo(hostname, port, 0, socket.SOCK_STREAM)
-        except OSError:
-            addrinfo = []
+        except OSError as exc:
+            raise UrlValidationError(f"{name} DNS lookup failed for '{hostname}': {exc}") from exc
+        if not addrinfo:
+            raise UrlValidationError(f"{name} DNS returned zero addresses for '{hostname}'.")
         for _family, _socktype, _proto, _canon, sockaddr in addrinfo:
             ip_raw = str(sockaddr[0])
             if _is_blocked_ip(ip_raw, allow_private_and_loopback=allow_private_and_loopback):
@@ -296,7 +331,9 @@ def main() -> int:
             else api_url
         )
         raw_target_url = _env("TARGET_URL")
-        allow_insecure_target = _env("ALLOW_INSECURE_TARGET_HTTP").lower() == "true"
+        allow_insecure_target = (not is_github_actions) and (
+            _env("ALLOW_INSECURE_TARGET_HTTP").lower() == "true"
+        )
         target_url = (
             _validate_url(
                 raw_target_url,

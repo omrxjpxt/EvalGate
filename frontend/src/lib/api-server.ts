@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import {
   ACTIVE_PROJECT_COOKIE,
   assertServerOnly,
@@ -8,6 +9,11 @@ import {
   resolveSafeUpstreamUrl,
   sanitizeUpstreamContentType,
 } from "@/lib/bff/config";
+import {
+  getOperatorSessionStatus,
+  SESSION_COOKIE_NAME,
+  type OperatorSessionStatus,
+} from "@/lib/bff/guards";
 import { isValidResourceId } from "@/lib/path-safety";
 import type {
   GatePolicy,
@@ -33,6 +39,28 @@ export class BackendFetchError extends Error {
   }
 }
 
+export async function getServerSessionStatus(): Promise<OperatorSessionStatus> {
+  let cookieHeader: string | null = null;
+  try {
+    const store = await cookies();
+    const token = store.get(SESSION_COOKIE_NAME)?.value;
+    if (token) {
+      cookieHeader = `${SESSION_COOKIE_NAME}=${token}`;
+    }
+  } catch {
+    // Allow build-time rendering outside request context.
+  }
+  return getOperatorSessionStatus(cookieHeader);
+}
+
+export async function requireServerPageAuth(): Promise<OperatorSessionStatus> {
+  const session = await getServerSessionStatus();
+  if (session.required && !session.authenticated) {
+    redirect("/login");
+  }
+  return session;
+}
+
 export async function getActiveServerProjectSlug(
   queryProject?: string | null
 ): Promise<string> {
@@ -54,6 +82,14 @@ async function serverFetchJson<T>(
   options?: { allow404?: boolean; projectSlug?: string }
 ): Promise<T | null> {
   assertServerOnly();
+  const session = await getServerSessionStatus();
+  if (session.required && !session.authenticated) {
+    throw new BackendFetchError(
+      401,
+      "UNAUTHORIZED",
+      "Operator sign-in is required to view EvalGate data."
+    );
+  }
   const config = getBffConfig();
   if (!config.apiKey) {
     throw new BackendFetchError(
@@ -85,6 +121,7 @@ async function serverFetchJson<T>(
         "X-EvalGate-Project": activeSlug,
       },
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS),
     });
   } catch {
@@ -92,6 +129,15 @@ async function serverFetchJson<T>(
       503,
       "DEPENDENCY_UNAVAILABLE",
       "Unable to connect to EvalGate backend API."
+    );
+  }
+
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    throw new BackendFetchError(
+      502,
+      "UPSTREAM_ERROR",
+      "Backend API attempted an unexpected redirect."
     );
   }
 

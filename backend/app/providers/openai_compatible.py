@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -18,6 +19,34 @@ from app.providers.http_endpoint import (
 )
 
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+
+
+def normalize_origin(raw_url: str) -> tuple[str, str, int] | None:
+    """Return normalized (scheme, lowercase hostname, explicit/default port) for HTTP(S) URLs."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, hostname, port
+
+
+def should_attach_openai_api_key(endpoint_url: str, configured_base_url: str) -> bool:
+    """Allow forwarding the server OpenAI API key ONLY to the configured origin."""
+    target_origin = normalize_origin(endpoint_url)
+    configured_origin = normalize_origin(configured_base_url)
+    return target_origin is not None and target_origin == configured_origin
 
 
 def build_chat_completions_url(raw_base_url: str) -> str:
@@ -72,12 +101,12 @@ class OpenAICompatibleProvider:
         except SSRFValidationError as exc:
             raise ProviderError(f"SSRF check blocked OpenAI-compatible base URL: {exc}") from exc
 
-        api_key = settings.effective_openai_api_key
-        if not api_key and not pinned.is_loopback and not settings.openai_compatible_base_url:
-            # Allow explicit custom base URLs without key (self-hosted gateways),
-            # while still failing cleanly if hitting default api.openai.com without credentials.
-            if pinned.hostname.lower() == "api.openai.com":
-                raise ProviderError("OPENAI_API_KEY is not configured.")
+        origin_matches_configured = should_attach_openai_api_key(
+            endpoint_url, settings.effective_openai_base_url
+        )
+        api_key = settings.effective_openai_api_key if origin_matches_configured else ""
+        if not api_key and not pinned.is_loopback and pinned.hostname.lower() == "api.openai.com":
+            raise ProviderError("OPENAI_API_KEY is not configured.")
 
         sys_prompt, user_prompt = build_prompt_messages(
             question=question,

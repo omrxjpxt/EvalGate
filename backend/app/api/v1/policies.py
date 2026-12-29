@@ -113,7 +113,12 @@ async def get_project_meta(
     suite: Suite | None = None
     if project.active_suite_id is not None:
         suite = (
-            await db.execute(select(Suite).where(Suite.id == project.active_suite_id))
+            await db.execute(
+                select(Suite).where(
+                    Suite.id == project.active_suite_id,
+                    Suite.project_id == project.id,
+                )
+            )
         ).scalar_one_or_none()
     if suite is None:
         suite = (

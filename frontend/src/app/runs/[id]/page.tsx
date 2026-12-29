@@ -6,6 +6,7 @@ import {
   fetchGatePolicy,
   fetchRunDetail,
   getActiveServerProjectSlug,
+  requireServerPageAuth,
 } from "@/lib/api-server";
 import { isValidResourceId } from "@/lib/path-safety";
 
@@ -18,6 +19,7 @@ export default async function RunDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ case?: string; project?: string }>;
 }) {
+  await requireServerPageAuth();
   const { id } = await params;
   if (!isValidResourceId(id)) {
     notFound();

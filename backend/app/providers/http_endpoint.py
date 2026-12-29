@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.core.redaction import redact_secrets
+from app.core.redaction import redact_secrets, sanitize_provider_error
 from app.core.ssrf import SSRFValidationError, prepare_pinned_target
 from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
 
@@ -29,7 +29,7 @@ async def _read_bounded_bytes(resp: httpx.Response, *, max_bytes: int, error_msg
 
 
 async def _read_error_excerpt(resp: httpx.Response) -> str:
-    """Read a bounded error body snippet without buffering unbounded payloads."""
+    """Read a bounded error body, redact secrets BEFORE truncating, and bound length."""
     chunks: list[bytes] = []
     total = 0
     async for chunk in resp.aiter_bytes():
@@ -40,7 +40,8 @@ async def _read_error_excerpt(resp: httpx.Response) -> str:
         total += min(len(chunk), remaining)
         if total >= MAX_ERROR_BYTES:
             break
-    return redact_secrets(b"".join(chunks).decode("utf-8", errors="replace")[:200])
+    decoded = b"".join(chunks).decode("utf-8", errors="replace")
+    return sanitize_provider_error(decoded, max_length=200)
 
 
 class HttpEndpointProvider:

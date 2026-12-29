@@ -10,11 +10,12 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.core.redaction import redact_secrets
+from app.core.redaction import redact_secrets, sanitize_provider_error
 from app.providers.base import ProviderError, ProviderResult, RetryableProviderError
 
 _RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 _SAFE_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,119}$")
+MAX_ERROR_CHARS = 8_192
 
 MAX_RETRY_AFTER_SEC = 30.0
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -213,14 +214,16 @@ class GeminiProvider:
         latency_ms = max(1, int((time.monotonic() - start) * 1000))
         if resp.status_code in _RETRYABLE_STATUSES:
             retry_after = parse_retry_after_seconds(resp.headers.get("Retry-After"))
+            safe_err = sanitize_provider_error(resp.text[:MAX_ERROR_CHARS], max_length=200)
             raise RetryableProviderError(
-                f"Gemini transient HTTP {resp.status_code}: {redact_secrets(resp.text[:200])}",
+                f"Gemini transient HTTP {resp.status_code}: {safe_err}",
                 status_code=resp.status_code,
                 retry_after_sec=retry_after,
             )
         if resp.status_code >= 400:
+            safe_err = sanitize_provider_error(resp.text[:MAX_ERROR_CHARS], max_length=200)
             raise ProviderError(
-                f"Gemini HTTP {resp.status_code}: {redact_secrets(resp.text[:200])}",
+                f"Gemini HTTP {resp.status_code}: {safe_err}",
                 status_code=resp.status_code,
             )
 

@@ -9,7 +9,11 @@ import {
   resolveSafeUpstreamUrl,
   sanitizeUpstreamContentType,
 } from "@/lib/bff/config";
-import { guardMutation, readBoundedRequestBody } from "@/lib/bff/guards";
+import {
+  guardMutation,
+  guardRead,
+  readBoundedRequestBody,
+} from "@/lib/bff/guards";
 import { isValidProjectSlug } from "@/lib/path-safety";
 
 export const runtime = "nodejs";
@@ -19,6 +23,9 @@ const MAX_PROJECT_BODY_BYTES = 16 * 1024;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
 export async function GET(req: NextRequest) {
+  const denied = guardRead(req);
+  if (denied) return denied;
+
   const projectSlug = resolveActiveProjectSlug({
     queryProject: req.nextUrl.searchParams.get("project"),
     cookieHeader: req.headers.get("cookie"),
@@ -70,8 +77,18 @@ export async function POST(req: NextRequest) {
       headers,
       body: bodyResult.body,
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
+
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel().catch(() => {});
+      return buildBffErrorResponse(
+        502,
+        "UPSTREAM_ERROR",
+        "Upstream service attempted an unexpected redirect."
+      );
+    }
 
     const safeContentType = sanitizeUpstreamContentType(
       upstream.headers.get("content-type")

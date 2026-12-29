@@ -24,7 +24,10 @@ from app.models.eval import EvalResult, EvalRun
 from app.models.project import GatePolicy, Project
 from app.models.suite import DatasetVersion, Suite, TestCase
 from app.providers.gemini import _SAFE_GEMINI_MODEL_RE
-from app.providers.openai_compatible import build_chat_completions_url
+from app.providers.openai_compatible import (
+    build_chat_completions_url,
+    should_attach_openai_api_key,
+)
 from app.schemas.run import (
     CaseOutcomeTickDTO,
     CreateEvalRunRequest,
@@ -348,7 +351,12 @@ async def _resolve_suite_and_version(
         ).scalar_one_or_none()
     elif project.active_suite_id is not None:
         suite = (
-            await db.execute(select(Suite).where(Suite.id == project.active_suite_id))
+            await db.execute(
+                select(Suite).where(
+                    Suite.id == project.active_suite_id,
+                    Suite.project_id == project.id,
+                )
+            )
         ).scalar_one_or_none()
     else:
         suite = (
@@ -486,8 +494,12 @@ async def trigger_eval_run(
             )
         except SSRFValidationError as exc:
             raise APIError(422, "VALIDATION_ERROR", f"Invalid targetUrl: {exc}") from exc
+        origin_matches_configured = should_attach_openai_api_key(
+            completions_url, settings.effective_openai_base_url
+        )
+        key_for_target = settings.effective_openai_api_key if origin_matches_configured else ""
         if (
-            not settings.effective_openai_api_key
+            not key_for_target
             and not pinned.is_loopback
             and pinned.hostname.lower() == "api.openai.com"
         ):

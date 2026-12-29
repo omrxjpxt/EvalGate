@@ -68,8 +68,17 @@ export async function POST(req: NextRequest) {
         "X-EvalGate-Project": slug,
       },
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel().catch(() => {});
+      return buildBffErrorResponse(
+        502,
+        "UPSTREAM_ERROR",
+        "Upstream service attempted an unexpected redirect."
+      );
+    }
     if (!upstream.ok) {
       await upstream.body?.cancel().catch(() => {});
       return buildBffErrorResponse(

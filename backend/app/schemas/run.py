@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from app.providers.gemini import DEFAULT_GEMINI_MODEL
-from app.schemas.common import CamelModel
+from app.schemas.common import CamelModel, StrictCamelModel
 from app.schemas.suite import TestCaseCategory
 
 _COMMIT_SHA_RE = re.compile(r"^[A-Za-z0-9._\-]{1,40}$")
@@ -137,7 +137,7 @@ class RunDetailResponse(CamelModel):
     comparisons: list[CaseComparisonDTO]
 
 
-class CreateEvalRunRequest(CamelModel):
+class CreateEvalRunRequest(StrictCamelModel):
     branch: str = Field(min_length=1, max_length=160)
     commit_sha: str = Field(min_length=1, max_length=40)
     pr_number: int | None = Field(default=None, ge=1)

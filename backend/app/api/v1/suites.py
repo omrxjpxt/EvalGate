@@ -501,7 +501,7 @@ async def _handle_import_jsonl(
 async def import_jsonl_cases(
     slug: str,
     request: Request,
-    version: str | None = Query(default=None),
+    version: str | None = Query(default=None, max_length=32),
     project: Project = Depends(require_project("suites:write")),
     db: AsyncSession = Depends(get_db),
 ) -> ImportJsonlResponse:
@@ -512,7 +512,7 @@ async def import_jsonl_cases(
 async def import_jsonl_cases_alias(
     slug: str,
     request: Request,
-    version: str | None = Query(default=None),
+    version: str | None = Query(default=None, max_length=32),
     project: Project = Depends(require_project("suites:write")),
     db: AsyncSession = Depends(get_db),
 ) -> ImportJsonlResponse:

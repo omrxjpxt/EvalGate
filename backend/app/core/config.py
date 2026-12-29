@@ -103,6 +103,14 @@ class Settings(BaseSettings):
         if self.is_production:
             self.evalgate_allow_local_targets = False
             self.allow_insecure_target_http = False
+            for origin in self.cors_allow_origins:
+                parsed = urlsplit(origin)
+                host = (parsed.hostname or "").lower().rstrip(".")
+                if host in {"localhost", "127.0.0.1", "::1"}:
+                    raise ValueError(
+                        "Localhost origins are not permitted in CORS_ALLOW_ORIGINS "
+                        "when ENVIRONMENT=production."
+                    )
         return self
 
     @property

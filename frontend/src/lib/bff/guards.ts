@@ -1,16 +1,16 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import net from "node:net";
 import type { NextResponse } from "next/server";
-import { buildBffErrorResponse, getBffConfig } from "./config";
+import { buildBffErrorResponse, getBffConfig, type BffConfig } from "./config";
 import { checkRateLimit, type RateLimitResult } from "./redis-rate-limit";
 
-const SESSION_COOKIE_NAME = "evalgate_session";
+export const SESSION_COOKIE_NAME = "evalgate_session";
 const PLACEHOLDER_DASHBOARD_SECRET = "replace-with-32-byte-random-secret";
 const MAX_LOCAL_FALLBACK_BUCKETS = 2000;
 
 const localFallbackHits = new Map<string, number[]>();
 
-function isUsableDashboardSecret(secret: string): boolean {
+export function isUsableDashboardSecret(secret: string): boolean {
   if (!secret) return false;
   if (
     process.env.NODE_ENV === "production" &&
@@ -19,6 +19,28 @@ function isUsableDashboardSecret(secret: string): boolean {
     return false;
   }
   return true;
+}
+
+export function isDashboardAuthRequired(
+  config: BffConfig = getBffConfig()
+): boolean {
+  if (process.env.NODE_ENV === "production") {
+    return true;
+  }
+  return (
+    isUsableDashboardSecret(config.dashboardSecret) &&
+    !config.allowDemoMutations
+  );
+}
+
+export function verifyOperatorPassphrase(
+  candidate: string,
+  secret: string
+): boolean {
+  if (!isUsableDashboardSecret(secret) || !candidate) return false;
+  const candidateDigest = createHash("sha256").update(candidate, "utf8").digest();
+  const secretDigest = createHash("sha256").update(secret, "utf8").digest();
+  return timingSafeEqual(candidateDigest, secretDigest);
 }
 
 export function signOperatorSessionToken(
@@ -86,6 +108,17 @@ export function setOperatorSessionCookie(
   });
 }
 
+export function clearOperatorSessionCookie(res: NextResponse): void {
+  const opts = buildOperatorSessionCookieOptions(0);
+  res.cookies.set(opts.name, "", {
+    httpOnly: opts.httpOnly,
+    sameSite: opts.sameSite,
+    secure: opts.secure,
+    path: opts.path,
+    maxAge: 0,
+  });
+}
+
 function parseCookieValue(
   cookieHeader: string | null,
   name: string
@@ -106,49 +139,83 @@ function parseCookieValue(
   return null;
 }
 
-export function verifyOperatorSessionCookie(
+export function parseVerifiedSessionSubject(
   cookieHeader: string | null,
   secret: string
-): boolean {
-  if (!isUsableDashboardSecret(secret)) return false;
+): string | null {
+  if (!isUsableDashboardSecret(secret)) return null;
   const rawToken = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
-  if (!rawToken) return false;
+  if (!rawToken) return null;
 
   const dotIdx = rawToken.indexOf(".");
-  if (dotIdx <= 0 || dotIdx !== rawToken.lastIndexOf(".")) return false;
+  if (dotIdx <= 0 || dotIdx !== rawToken.lastIndexOf(".")) return null;
 
   const payloadB64 = rawToken.slice(0, dotIdx);
   const sigHex = rawToken.slice(dotIdx + 1);
   if (!/^[A-Za-z0-9_-]+$/.test(payloadB64)) {
-    return false;
+    return null;
   }
   if (!/^[a-f0-9]{64}$/i.test(sigHex)) {
-    return false;
+    return null;
   }
 
   const providedSig = Buffer.from(sigHex, "hex");
   const expectedSig = createHmac("sha256", secret).update(payloadB64).digest();
   if (providedSig.length !== expectedSig.length) {
-    return false;
+    return null;
   }
   if (!timingSafeEqual(providedSig, expectedSig)) {
-    return false;
+    return null;
   }
 
   try {
     const decoded = JSON.parse(
       Buffer.from(payloadB64, "base64url").toString("utf8")
     ) as { sub?: unknown; exp?: unknown };
-    return (
+    if (
       typeof decoded.sub === "string" &&
       decoded.sub.trim().length > 0 &&
       typeof decoded.exp === "number" &&
       Number.isFinite(decoded.exp) &&
       decoded.exp > Date.now()
-    );
+    ) {
+      return decoded.sub.trim();
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function verifyOperatorSessionCookie(
+  cookieHeader: string | null,
+  secret: string
+): boolean {
+  return parseVerifiedSessionSubject(cookieHeader, secret) !== null;
+}
+
+export interface OperatorSessionStatus {
+  authenticated: boolean;
+  required: boolean;
+  configured: boolean;
+  subject: string | null;
+}
+
+export function getOperatorSessionStatus(
+  cookieHeader: string | null
+): OperatorSessionStatus {
+  const config = getBffConfig();
+  const configured = isUsableDashboardSecret(config.dashboardSecret);
+  const subject = parseVerifiedSessionSubject(
+    cookieHeader,
+    config.dashboardSecret
+  );
+  return {
+    authenticated: subject !== null,
+    required: isDashboardAuthRequired(config),
+    configured,
+    subject,
+  };
 }
 
 function normalizeValidatedIp(raw: string | null | undefined): string | null {
@@ -164,9 +231,10 @@ function normalizeValidatedIp(raw: string | null | undefined): string | null {
   return net.isIP(candidate) !== 0 ? candidate : null;
 }
 
-function extractClientIp(req: Request): string {
-  const realIp = normalizeValidatedIp(req.headers.get("x-real-ip"));
-  if (realIp) return realIp;
+function extractClientIp(req: Request, trustProxy: boolean): string {
+  if (!trustProxy) {
+    return "127.0.0.1";
+  }
 
   const xff = req.headers.get("x-forwarded-for");
   if (xff) {
@@ -177,6 +245,9 @@ function extractClientIp(req: Request): string {
       if (ip) return ip;
     }
   }
+
+  const realIp = normalizeValidatedIp(req.headers.get("x-real-ip"));
+  if (realIp) return realIp;
 
   return "127.0.0.1";
 }
@@ -224,7 +295,10 @@ function checkInMemoryRateLimit({
   };
 }
 
-function isSameOriginMutation(req: Request, frontendBaseUrl: string): boolean {
+export function isSameOriginMutation(
+  req: Request,
+  frontendBaseUrl: string
+): boolean {
   const fetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
   if (fetchSite === "cross-site") {
     return false;
@@ -371,42 +445,12 @@ export async function readBoundedRequestBody(
   }
 }
 
-/**
- * Enforces SECURITY.md BFF guardrails on mutating Route Handlers:
- * 1. Strict same-origin Origin / Referer validation against FRONTEND_BASE_URL
- * 2. Signed HTTP-only operator cookie (EVALGATE_DASHBOARD_SECRET), with non-prod demo opt-in
- * 3. Redis per-IP sliding-window rate limiting (fail-closed in production)
- */
-export async function guardMutation(
+export async function enforceRateLimit(
   req: Request,
-  opts: { bucket: string; maxRequests: number; windowSec: number }
+  opts: { bucket: string; maxRequests: number; windowSec: number },
+  config: BffConfig = getBffConfig()
 ): Promise<NextResponse | null> {
-  const config = getBffConfig();
-
-  if (!isSameOriginMutation(req, config.frontendBaseUrl)) {
-    return buildBffErrorResponse(
-      403,
-      "FORBIDDEN",
-      "Cross-origin or missing Origin/Referer header rejected."
-    );
-  }
-
-  const hasValidSession = verifyOperatorSessionCookie(
-    req.headers.get("cookie"),
-    config.dashboardSecret
-  );
-  const allowDemoBypass =
-    process.env.NODE_ENV !== "production" && config.allowDemoMutations;
-
-  if (!hasValidSession && !allowDemoBypass) {
-    return buildBffErrorResponse(
-      401,
-      "UNAUTHORIZED",
-      "Signed operator session cookie is required for mutations."
-    );
-  }
-
-  const clientIp = extractClientIp(req);
+  const clientIp = extractClientIp(req, config.trustProxy);
   let rl: RateLimitResult;
   try {
     rl = await checkRateLimit({
@@ -443,4 +487,68 @@ export async function guardMutation(
   }
 
   return null;
+}
+
+/**
+ * Enforces operator session authentication on read Route Handlers:
+ * - In production (NODE_ENV=production): always requires a valid evalgate_session cookie.
+ * - In non-production dev: allows local browsing when EVALGATE_DASHBOARD_SECRET is unset
+ *   or EVALGATE_ALLOW_DEMO_MUTATIONS=true, while honoring a valid cookie when present.
+ */
+export function guardRead(req: Request): NextResponse | null {
+  const config = getBffConfig();
+  if (
+    verifyOperatorSessionCookie(
+      req.headers.get("cookie"),
+      config.dashboardSecret
+    )
+  ) {
+    return null;
+  }
+  if (!isDashboardAuthRequired(config)) {
+    return null;
+  }
+  return buildBffErrorResponse(
+    401,
+    "UNAUTHORIZED",
+    "Signed operator session cookie is required."
+  );
+}
+
+/**
+ * Enforces SECURITY.md BFF guardrails on mutating Route Handlers:
+ * 1. Strict same-origin Origin / Referer validation against FRONTEND_BASE_URL
+ * 2. Signed HTTP-only operator cookie (EVALGATE_DASHBOARD_SECRET), with non-prod demo opt-in
+ * 3. Redis per-IP sliding-window rate limiting (fail-closed in production)
+ */
+export async function guardMutation(
+  req: Request,
+  opts: { bucket: string; maxRequests: number; windowSec: number }
+): Promise<NextResponse | null> {
+  const config = getBffConfig();
+
+  if (!isSameOriginMutation(req, config.frontendBaseUrl)) {
+    return buildBffErrorResponse(
+      403,
+      "FORBIDDEN",
+      "Cross-origin or missing Origin/Referer header rejected."
+    );
+  }
+
+  const hasValidSession = verifyOperatorSessionCookie(
+    req.headers.get("cookie"),
+    config.dashboardSecret
+  );
+  const allowDemoBypass =
+    process.env.NODE_ENV !== "production" && config.allowDemoMutations;
+
+  if (!hasValidSession && !allowDemoBypass) {
+    return buildBffErrorResponse(
+      401,
+      "UNAUTHORIZED",
+      "Signed operator session cookie is required for mutations."
+    );
+  }
+
+  return enforceRateLimit(req, opts, config);
 }

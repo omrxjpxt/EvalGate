@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
+import socket
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
+import respx
 import structlog
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,14 +27,24 @@ from app.core.security import (
     generate_api_key,
     parse_api_key_prefix,
 )
-from app.main import configure_logging
+from app.main import configure_logging, create_app
 from app.models.project import ApiKey, Project
-from app.providers.base import ProviderError
+from app.providers.base import ProviderError, RetryableProviderError
 from app.providers.gemini import GeminiProvider
+from app.providers.http_endpoint import HttpEndpointProvider
 
 
 def _join(*parts: str) -> str:
     return "".join(parts)
+
+
+def _load_cli_gate_module() -> Any:
+    script_path = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "evalgate_gate.py"
+    spec = importlib.util.spec_from_file_location("evalgate_gate_cli", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_salted_sha256_hashing_and_prefix_parsing() -> None:
@@ -267,3 +283,216 @@ async def test_request_id_sanitization_oversized_key_and_path_traversal_guards(
             branch="main",
             commit_sha="abc1234",
         )
+
+
+def test_unified_redaction_patterns_backend_and_cli() -> None:
+    basic_hdr = _join("Authorization: ", "Bas", "ic ", "dXNlcjpwYXNzMTIzNDU2Nzg=")
+    basic_tok = _join("Bas", "ic ", "YWxhZGRpbjpvcGVuc2VzYW1l")
+    x_api_key = _join("X-API-Key: ", "secret_x_api_value_99")
+    x_goog_json = _join('"x-goog-api-key": "', "google_header_tok_88", '"')
+    qp_key = _join("https://example.com/v1?key=", "query_secret_111", "&token=", "tok_secret_222")
+    qp_access = _join("https://example.com/cb?api_key=", "ak_333", "&access_token=", "at_444")
+    http_creds = _join("https://", "alice:", "hunter2pass", "@proxy.example.com/v1")
+    redis_empty_user = _join("redis://", ":redisEmptyUserPw@", "redis:6379/0")
+    pem_dangling = _join("-----BEGIN ", "EC PRIVATE KEY----- trailing")
+
+    samples = [
+        (basic_hdr, "dXNlcjpwYXNzMTIzNDU2Nzg="),
+        (basic_tok, "YWxhZGRpbjpvcGVuc2VzYW1l"),
+        (x_api_key, "secret_x_api_value_99"),
+        (x_goog_json, "google_header_tok_88"),
+        (qp_key, "query_secret_111"),
+        (qp_key, "tok_secret_222"),
+        (qp_access, "ak_333"),
+        (qp_access, "at_444"),
+        (http_creds, "hunter2pass"),
+        (redis_empty_user, "redisEmptyUserPw"),
+        (pem_dangling, "BEGIN EC PRIVATE KEY"),
+    ]
+
+    cli_mod = _load_cli_gate_module()
+    for raw, secret_fragment in samples:
+        assert secret_fragment not in redact_secrets(raw), f"Backend missed: {raw}"
+        assert secret_fragment not in cli_mod._redact_secrets(raw), f"CLI missed: {raw}"
+
+
+async def test_providers_redact_full_error_buffer_before_truncating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _public_dns(host: str, port: int, family: int = 0, type: int = 0) -> list[object]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
+
+    # Straddle the 200-char boundary: 188 pad chars + 38-char synthetic token.
+    straddle_token = _join("sk", "-BoundaryLeakPrefix9876543210abcdefgh")
+    body = ("a" * 188) + straddle_token + (" b" * 400)
+
+    http_provider = HttpEndpointProvider()
+    with respx.mock(assert_all_called=True) as mock_router:
+        mock_router.post("https://93.184.216.34/api/query").mock(
+            return_value=httpx.Response(500, content=body.encode("utf-8"))
+        )
+        with pytest.raises(RetryableProviderError) as exc_http:
+            await http_provider.generate(
+                case_key="TC-001",
+                title="Boundary test",
+                category="rag-grounding",
+                question="Q",
+                context_hint="src/",
+                expected_facts=[],
+                contract_type="Grounded Prose",
+                json_schema=None,
+                model="http-target",
+                chunking="custom",
+                branch="pr-1",
+                commit_sha="bnd1",
+                target_url="https://staging.example.com/api/query",
+            )
+    assert "BoundaryLeak" not in str(exc_http.value)
+    assert len(str(exc_http.value)) <= 240
+
+    # Gemini provider must also redact before truncating to 200 chars.
+    monkeypatch.setattr(get_settings(), "gemini_api_key", SecretStr("dummy-local-key"))
+    gemini_token = _join("AI", "zaSyBoundaryGeminiLeak1234567890abcd")
+    gemini_body = ("g" * 188) + gemini_token + (" x" * 400)
+    gemini_provider = GeminiProvider()
+    gemini_url = (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        "models/gemini-3.5-flash-lite:generateContent"
+    )
+    with respx.mock(assert_all_called=True) as mock_router:
+        mock_router.post(gemini_url).mock(return_value=httpx.Response(400, text=gemini_body))
+        with pytest.raises(ProviderError) as exc_gem:
+            await gemini_provider.generate(
+                case_key="TC-001",
+                title="Gemini boundary",
+                category="citations",
+                question="Q",
+                context_hint="src/",
+                expected_facts=[],
+                contract_type="Grounded Prose",
+                json_schema=None,
+                model="gemini-3.5-flash-lite",
+                chunking="default",
+                branch="main",
+                commit_sha="bnd2",
+            )
+    assert "BoundaryGemini" not in str(exc_gem.value)
+    assert len(str(exc_gem.value)) <= 230
+
+
+async def test_production_disables_openapi_enforces_hsts_csp_and_rejects_localhost_cors() -> None:
+    with pytest.raises(ValidationError, match="Localhost"):
+        Settings(
+            environment="production",
+            cors_allow_origins=["http://localhost:3000"],
+        )
+
+    prod_settings = Settings(
+        environment="production",
+        cors_allow_origins=["https://evalgate.example.com"],
+    )
+    prod_app = create_app(prod_settings)
+    transport = ASGITransport(app=prod_app)
+    async with AsyncClient(transport=transport, base_url="https://evalgate.example.com") as ac:
+        for doc_path in ("/docs", "/redoc", "/openapi.json"):
+            res = await ac.get(doc_path)
+            assert res.status_code == 404, f"{doc_path} must be disabled in production"
+
+        health = await ac.get("/healthz")
+        assert health.status_code == 200
+        assert "default-src 'self'" in health.headers.get("Content-Security-Policy", "")
+        assert "frame-ancestors 'none'" in health.headers.get("Content-Security-Policy", "")
+        assert (
+            health.headers.get("Strict-Transport-Security")
+            == "max-age=31536000; includeSubDomains"
+        )
+
+
+def test_cli_gate_ssrf_fails_closed_on_dns_and_locks_out_insecure_http_in_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cli_mod = _load_cli_gate_module()
+
+    def _dns_fail(*_args: object, **_kwargs: object) -> list[object]:
+        raise OSError("temporary resolution failure")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _dns_fail)
+    with pytest.raises(cli_mod.UrlValidationError, match="DNS lookup failed"):
+        cli_mod._validate_url(
+            "https://unresolvable.example.com/eval",
+            name="TARGET_URL",
+            allow_http=False,
+            allow_private_and_loopback=False,
+        )
+
+    assert cli_mod._is_blocked_ip("fec0::1", allow_private_and_loopback=True) is True
+    assert cli_mod._is_blocked_ip("240.0.0.1", allow_private_and_loopback=True) is True
+    assert cli_mod._is_blocked_ip("::ffff:127.0.0.1", allow_private_and_loopback=False) is True
+    assert cli_mod._is_blocked_ip("::ffff:169.254.169.254", allow_private_and_loopback=True) is True
+    assert cli_mod._is_blocked_ip("100.64.0.10", allow_private_and_loopback=False) is True
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("ALLOW_INSECURE_TARGET_HTTP", "true")
+    monkeypatch.setenv("EVALGATE_API_URL", "https://api.example.com")
+    monkeypatch.setenv("EVALGATE_API_KEY", _join("eg_live", "_ci123456_synthetic_token"))
+    monkeypatch.setenv("TARGET_URL", "http://example.com/eval")
+
+    def _public_dns(host: str, port: int, family: int = 0, type: int = 0) -> list[object]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
+    assert cli_mod.main() == 1
+
+
+async def test_request_dtos_reject_unknown_extra_fields(
+    client: AsyncClient,
+    seeded_api_key: str,
+) -> None:
+    headers = {"Authorization": f"Bearer {seeded_api_key}"}
+
+    bad_run = await client.post(
+        "/api/v1/runs",
+        headers=headers,
+        json={
+            "branch": "main",
+            "commitSha": "ext001",
+            "provider": "mock-deterministic",
+            "model": "mock-deterministic",
+            "unexpectedField": "injected",
+        },
+    )
+    assert bad_run.status_code == 422
+
+    bad_policy = await client.put(
+        "/api/v1/policies",
+        headers=headers,
+        json={
+            "minPassRatePct": 90.0,
+            "maxPassDropPct": 5.0,
+            "minAvgJudgeScore": 4.0,
+            "blockOnCriticalRegression": True,
+            "p95LatencyCeilingMs": 3000,
+            "maxCostIncreasePct": 25.0,
+            "strictJsonSchema": True,
+            "requireGroundedCitations": True,
+            "protectedBranch": "main",
+            "statusCheckContext": "evalgate / core",
+            "triggerEvents": "pull_request",
+            "isAdmin": True,
+        },
+    )
+    assert bad_policy.status_code == 422
+
+    bad_case = await client.post(
+        "/api/v1/suites/codebase-ai-core/cases",
+        headers=headers,
+        json={
+            "title": "Extra field check",
+            "category": "citations",
+            "question": "What does auth do?",
+            "evilExtra": "nope",
+        },
+    )
+    assert bad_case.status_code == 422

@@ -4,6 +4,7 @@ import {
   proxyBackendJson,
   resolveActiveProjectSlug,
 } from "@/lib/bff/config";
+import { guardRead } from "@/lib/bff/guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +13,9 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const denied = guardRead(req);
+  if (denied) return denied;
+
   const { id } = await params;
   const validated = parseValidResourceIdParam(id, "run ID");
   if (!validated.ok) return validated.response;

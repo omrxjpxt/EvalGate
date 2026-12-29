@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from app.schemas.common import CamelModel
+from app.schemas.common import CamelModel, StrictCamelModel
 
 TestCaseCategory = Literal[
     "citations",
@@ -55,7 +55,7 @@ class TestCaseListResponse(CamelModel):
     total: int
 
 
-class CreateTestCaseRequest(CamelModel):
+class CreateTestCaseRequest(StrictCamelModel):
     title: str = Field(min_length=1, max_length=200)
     category: TestCaseCategory
     weight: Literal["Critical", "Standard"] = "Standard"
@@ -72,7 +72,7 @@ class CreateTestCaseResponse(CamelModel):
     item: GoldenTestCaseDTO
 
 
-class ImportJsonlRequest(CamelModel):
+class ImportJsonlRequest(StrictCamelModel):
     jsonl: str
     version: str | None = None
 

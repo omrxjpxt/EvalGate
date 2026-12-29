@@ -8,6 +8,7 @@ import {
   fetchRunsList,
   getActiveServerProjectSlug,
   getFrontendBaseUrl,
+  requireServerPageAuth,
 } from "@/lib/api-server";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,7 @@ export default async function PoliciesPage({
 }: {
   searchParams: Promise<{ project?: string }>;
 }) {
+  await requireServerPageAuth();
   const { project: queryProject } = await searchParams;
   try {
     const activeSlug = await getActiveServerProjectSlug(queryProject);

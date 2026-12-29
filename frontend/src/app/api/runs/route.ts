@@ -1,6 +1,10 @@
 import type { NextRequest } from "next/server";
 import { proxyBackendJson, resolveActiveProjectSlug } from "@/lib/bff/config";
-import { guardMutation, readBoundedRequestBody } from "@/lib/bff/guards";
+import {
+  guardMutation,
+  guardRead,
+  readBoundedRequestBody,
+} from "@/lib/bff/guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,6 +12,9 @@ export const dynamic = "force-dynamic";
 const MAX_RUN_BODY_BYTES = 64 * 1024;
 
 export async function GET(req: NextRequest) {
+  const denied = guardRead(req);
+  if (denied) return denied;
+
   const projectSlug = resolveActiveProjectSlug({
     queryProject: req.nextUrl.searchParams.get("project"),
     cookieHeader: req.headers.get("cookie"),

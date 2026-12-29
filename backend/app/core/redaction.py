@@ -3,8 +3,23 @@ from typing import Any
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Authorization:\s*Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
-    (re.compile(r"(x-goog-api-key:\s*)\S+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Authorization:\s*Basic\s+)[A-Za-z0-9+/=._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"((?:x-api-key|x-goog-api-key)(?:[\"']?\s*[:=]\s*[\"']?))[^\s\"',}]+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{16,}", re.IGNORECASE), "Basic [REDACTED]"),
+    (
+        re.compile(
+            r"([?&](?:key|api_key|apiKey|token|access_token)=)[^&#\s\"'<>]+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "[REDACTED]"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), "[REDACTED]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
@@ -18,7 +33,10 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED]"),
     (
-        re.compile(r"((?:postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/@]*:)[^@\s/]+(@)"),
+        re.compile(
+            r"((?:https?|postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/@\"']*:)[^@\s/\"']+(@)",
+            re.IGNORECASE,
+        ),
         r"\1[REDACTED]\2",
     ),
 )

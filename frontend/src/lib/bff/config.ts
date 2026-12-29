@@ -12,6 +12,7 @@ export interface BffConfig {
   suiteSlug: string;
   dashboardSecret: string;
   allowDemoMutations: boolean;
+  trustProxy: boolean;
   frontendBaseUrl: string;
   redisUrl: string;
 }
@@ -116,6 +117,8 @@ export function getBffConfig(): BffConfig {
       process.env.NODE_ENV !== "production" &&
       (process.env.EVALGATE_ALLOW_DEMO_MUTATIONS || "").trim().toLowerCase() ===
         "true",
+    trustProxy:
+      (process.env.EVALGATE_TRUST_PROXY || "").trim().toLowerCase() === "true",
     frontendBaseUrl: sanitizeHttpOriginUrl(
       process.env.FRONTEND_BASE_URL,
       "http://localhost:3000"
@@ -150,14 +153,38 @@ export function redactSecrets(input: string, config?: BffConfig): string {
   }
 
   return out
-    .replace(/Authorization:\s*Bearer\s+[A-Za-z0-9._-]+/gi, "Authorization: Bearer [REDACTED]")
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/g, "Bearer [REDACTED]")
-    .replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[REDACTED]")
+    .replace(
+      /(Authorization:\s*Bearer\s+)[A-Za-z0-9._-]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /(Authorization:\s*Basic\s+)[A-Za-z0-9+/=._-]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /((?:x-api-key|x-goog-api-key)(?:["']?\s*[:=]\s*["']?))[^\s"',}]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{12,}/gi, "Bearer [REDACTED]")
+    .replace(/\bBasic\s+[A-Za-z0-9+/=]{16,}/gi, "Basic [REDACTED]")
+    .replace(
+      /([?&](?:key|api_key|apiKey|token|access_token)=)[^&#\s"'<>]+/gi,
+      "$1[REDACTED]"
+    )
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, "[REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]")
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}/g, "[REDACTED]")
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[REDACTED]")
     .replace(/\beg_live_[A-Za-z0-9_-]+/g, "[REDACTED]")
-    .replace(/((?:postgres(?:ql)?|rediss?)?:\/\/)[^:\s]+:[^@\s]+@/gi, "$1[REDACTED]@");
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "[REDACTED]"
+    )
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED]")
+    .replace(
+      /((?:https?|postgres(?:ql)?(?:\+\w+)?|rediss?):\/\/[^:\s/@"']*:)[^@\s/"']+(@)/gi,
+      "$1[REDACTED]$2"
+    );
 }
 
 export function sanitizeUpstreamContentType(
@@ -319,8 +346,18 @@ export async function proxyBackendJson(
       headers,
       body: init.body,
       cache: "no-store",
+      redirect: "manual",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
+
+    if (upstream.status >= 300 && upstream.status < 400) {
+      await upstream.body?.cancel().catch(() => {});
+      return buildBffErrorResponse(
+        502,
+        "UPSTREAM_ERROR",
+        "Upstream service attempted an unexpected redirect."
+      );
+    }
 
     const safeContentType = sanitizeUpstreamContentType(
       upstream.headers.get("content-type")
