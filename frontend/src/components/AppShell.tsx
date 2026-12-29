@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import { usePathname, useRouter } from "next/navigation";
@@ -98,7 +105,7 @@ const FALLBACK_PROVIDERS: ProviderStatusItem[] = [
     configured: false,
     simulated: false,
     allowLocalTargets: false,
-    missingEnvHint: "Set GEMINI_API_KEY in backend .env.",
+    missingEnvHint: "Set GEMINI_API_KEY in repository-root .env.",
     defaultBaseUrl: null,
     defaultModel: "gemini-3.5-flash-lite",
     supportedModels: [
@@ -127,6 +134,43 @@ const SAFE_GEMINI_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 function isValidGeminiModelId(model: string): boolean {
   const trimmed = model.trim();
   return Boolean(trimmed) && !trimmed.includes("..") && SAFE_GEMINI_MODEL_RE.test(trimmed);
+}
+
+function SmoothHeightSlot({ children }: { children: React.ReactNode }) {
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState<number | "auto">("auto");
+  const [animateHeight, setAnimateHeight] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = el.offsetHeight;
+      setHeight((prev) => (prev === next ? prev : next));
+    };
+    update();
+    const rafId = requestAnimationFrame(() => setAnimateHeight(true));
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, []);
+
+  return (
+    <div
+      style={{
+        height: height === "auto" ? "auto" : `${height}px`,
+        transition: animateHeight
+          ? "height 180ms cubic-bezier(0.22, 1, 0.36, 1)"
+          : undefined,
+      }}
+      className="!mt-0 overflow-hidden"
+    >
+      <div ref={innerRef}>{children}</div>
+    </div>
+  );
 }
 
 interface PaletteItem {
@@ -995,7 +1039,7 @@ function AppShellInner({
       <AnimatePresence>
         {runModalOpen ? (
           <div
-            className="fixed inset-0 z-[70] flex items-center justify-center px-4"
+            className="fixed inset-0 z-[70] flex items-start justify-center pt-[7vh] sm:pt-[10vh] pb-6 px-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="run-eval-modal-title"
@@ -1018,7 +1062,7 @@ function AppShellInner({
               animate="visible"
               exit="hidden"
               onSubmit={handleLaunchEval}
-              className="relative z-10 w-full max-w-[520px] max-h-[90vh] flex flex-col rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
+              className="relative z-10 w-full max-w-[520px] max-h-[86vh] flex flex-col rounded-[18px] border border-[var(--ln)] bg-[var(--cd)] shadow-[0_24px_60px_rgba(20,24,40,0.16)] overflow-hidden"
             >
             <div className="px-6 py-5 border-b border-[var(--ln)] flex items-start justify-between gap-4 shrink-0">
               <div>
@@ -1087,82 +1131,66 @@ function AppShellInner({
                   {providerItems.map((prov) => {
                     const selected = evalProvider === prov.id;
                     return (
-                      <motion.button
+                      <button
                         key={prov.id}
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        whileTap={{ scale: 0.985 }}
-                        transition={{ duration: 0.1 }}
                         onClick={() =>
                           applyProviderDefaults(prov.id, providerItems)
                         }
-                        className={`relative flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-[12px] border text-left transition-colors ${
+                        className={`relative flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-[12px] border text-left transition-[border-color,background-color,transform] duration-150 ease-out active:scale-[0.985] ${
                           selected
-                            ? "border-transparent"
-                            : "border-[var(--ln)] hover:border-[var(--mut)]"
+                            ? "border-[var(--ink)] bg-[color-mix(in_srgb,var(--acc)_6%,transparent)]"
+                            : "border-[var(--ln)] bg-[var(--cd)] hover:border-[var(--mut)]"
                         }`}
                       >
-                        {selected ? (
-                          <motion.span
-                            layoutId="provider-active-ring"
-                            transition={SPRING_SNAPPY}
-                            aria-hidden="true"
-                            className="absolute inset-0 rounded-[12px] border border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_6%,transparent)] pointer-events-none"
-                          />
-                        ) : null}
-                        <span className="relative z-10 text-[13px] font-semibold leading-snug text-[var(--ink)] whitespace-nowrap">
+                        <span className="text-[13px] font-semibold leading-snug text-[var(--ink)] whitespace-nowrap">
                           {prov.label}
                         </span>
                         <span
-                          className={`relative z-10 pill ${
+                          className={`pill ${
                             prov.configured ? "PASS" : "FAIL"
                           } shrink-0`}
                         >
                           {prov.configured ? "Ready" : "Missing API Key"}
                         </span>
-                      </motion.button>
+                      </button>
                     );
                   })}
                 </div>
-                <AnimatePresence mode="wait" initial={false}>
+                <p
+                  className={`min-h-[18px] text-[12px] pt-0.5 transition-opacity duration-150 ${
+                    !activeProviderMeta.configured &&
+                    activeProviderMeta.missingEnvHint
+                      ? "text-[var(--bad)] opacity-100"
+                      : activeProviderMeta.simulated
+                        ? "text-[var(--mut)] opacity-100"
+                        : "opacity-0 select-none"
+                  }`}
+                  aria-hidden={
+                    activeProviderMeta.configured &&
+                    !activeProviderMeta.simulated
+                  }
+                >
                   {!activeProviderMeta.configured &&
-                  activeProviderMeta.missingEnvHint ? (
-                    <motion.p
-                      key={`hint-${evalProvider}`}
-                      initial={{ opacity: 0, y: 3 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -3 }}
-                      transition={{ duration: 0.14, ease: EASE_APPLE }}
-                      className="text-[12px] text-[var(--bad)] pt-0.5"
-                    >
-                      {activeProviderMeta.missingEnvHint}
-                    </motion.p>
-                  ) : activeProviderMeta.simulated ? (
-                    <motion.p
-                      key="hint-sim"
-                      initial={{ opacity: 0, y: 3 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -3 }}
-                      transition={{ duration: 0.14, ease: EASE_APPLE }}
-                      className="text-[12px] text-[var(--mut)] pt-0.5"
-                    >
-                      Simulated offline provider — no external API calls.
-                    </motion.p>
-                  ) : null}
-                </AnimatePresence>
+                  activeProviderMeta.missingEnvHint
+                    ? activeProviderMeta.missingEnvHint
+                    : activeProviderMeta.simulated
+                      ? "Simulated offline provider — no external API calls."
+                      : "\u00a0"}
+                </p>
               </div>
 
-              {/* Dynamic Provider-Specific Inputs */}
-              <AnimatePresence mode="wait" initial={false}>
+              {/* Dynamic Provider-Specific Inputs (top-anchored smooth height, zero mode="wait" freeze) */}
+              <SmoothHeightSlot>
                 {evalProvider === "http-endpoint" ? (
                   <motion.div
                     key="fields-http"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.16, ease: EASE_APPLE }}
-                    className="space-y-3"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.14, ease: EASE_APPLE }}
+                    className="pt-4 space-y-3"
                   >
                     <div className="space-y-1.5">
                       <label
@@ -1210,11 +1238,10 @@ function AppShellInner({
                 ) : evalProvider === "openai-compatible" ? (
                   <motion.div
                     key="fields-openai"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.16, ease: EASE_APPLE }}
-                    className="space-y-3"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.14, ease: EASE_APPLE }}
+                    className="pt-4 space-y-3"
                   >
                     <div className="space-y-1.5">
                       <label
@@ -1262,11 +1289,10 @@ function AppShellInner({
                 ) : evalProvider === "gemini" ? (
                   <motion.div
                     key="fields-gemini"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.16, ease: EASE_APPLE }}
-                    className="space-y-2.5"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.14, ease: EASE_APPLE }}
+                    className="pt-4 space-y-2.5"
                   >
                     <div className="space-y-1.5">
                       <label className="block text-[13px] font-semibold text-[var(--ink)]">
@@ -1304,61 +1330,58 @@ function AppShellInner({
                         ]}
                       />
                     </div>
-                    <AnimatePresence initial={false}>
-                      {evalCustomGeminiModel ? (
-                        <motion.div
-                          key="custom-gemini-input"
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.14, ease: EASE_APPLE }}
-                          className="space-y-1.5"
+                    {evalCustomGeminiModel ? (
+                      <motion.div
+                        key="custom-gemini-input"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.14, ease: EASE_APPLE }}
+                        className="space-y-1.5"
+                      >
+                        <label
+                          htmlFor="eval-gemini-custom-model"
+                          className="block text-[12.5px] font-semibold text-[var(--ink)]"
                         >
-                          <label
-                            htmlFor="eval-gemini-custom-model"
-                            className="block text-[12.5px] font-semibold text-[var(--ink)]"
+                          Custom Gemini Model ID
+                        </label>
+                        <input
+                          id="eval-gemini-custom-model"
+                          type="text"
+                          required
+                          aria-invalid={customGeminiModelInvalid}
+                          value={evalModel}
+                          onChange={(e) => {
+                            setEvalModel(e.target.value);
+                            setLaunchError(null);
+                          }}
+                          placeholder="e.g. gemini-4-neon, gemini-4-carbon"
+                          className={`w-full h-10 px-3.5 rounded-[12px] border bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors ${
+                            customGeminiModelInvalid
+                              ? "border-[var(--bad)]"
+                              : "border-[var(--ln)]"
+                          }`}
+                        />
+                        {customGeminiModelInvalid ? (
+                          <p
+                            role="alert"
+                            className="text-[11.5px] text-[var(--bad)]"
                           >
-                            Custom Gemini Model ID
-                          </label>
-                          <input
-                            id="eval-gemini-custom-model"
-                            type="text"
-                            required
-                            aria-invalid={customGeminiModelInvalid}
-                            value={evalModel}
-                            onChange={(e) => {
-                              setEvalModel(e.target.value);
-                              setLaunchError(null);
-                            }}
-                            placeholder="e.g. gemini-4-neon, gemini-4-carbon"
-                            className={`w-full h-10 px-3.5 rounded-[12px] border bg-[var(--cd)] font-mono text-[12.5px] text-[var(--ink)] placeholder:text-[var(--mut)] transition-colors ${
-                              customGeminiModelInvalid
-                                ? "border-[var(--bad)]"
-                                : "border-[var(--ln)]"
-                            }`}
-                          />
-                          {customGeminiModelInvalid ? (
-                            <p
-                              role="alert"
-                              className="text-[11.5px] text-[var(--bad)]"
-                            >
-                              Model ID must start with a letter/digit and
-                              contain only letters, digits, <code>.</code>,{" "}
-                              <code>_</code>, or <code>-</code> (no{" "}
-                              <code>..</code>).
-                            </p>
-                          ) : (
-                            <p className="text-[11.5px] text-[var(--mut)]">
-                              Letters, digits, <code>.</code>, <code>_</code>,
-                              or <code>-</code> only (max 120 chars).
-                            </p>
-                          )}
-                        </motion.div>
-                      ) : null}
-                    </AnimatePresence>
+                            Model ID must start with a letter/digit and
+                            contain only letters, digits, <code>.</code>,{" "}
+                            <code>_</code>, or <code>-</code> (no{" "}
+                            <code>..</code>).
+                          </p>
+                        ) : (
+                          <p className="text-[11.5px] text-[var(--mut)]">
+                            Letters, digits, <code>.</code>, <code>_</code>,
+                            or <code>-</code> only (max 120 chars).
+                          </p>
+                        )}
+                      </motion.div>
+                    ) : null}
                   </motion.div>
                 ) : null}
-              </AnimatePresence>
+              </SmoothHeightSlot>
 
               {/* Shared Variant & Branch Inputs */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
