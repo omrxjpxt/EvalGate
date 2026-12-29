@@ -46,13 +46,13 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 2
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         timeout-minutes: 3
         with:
           python-version: "3.12"
@@ -96,6 +96,13 @@ jobs:
           ruff check --config backend/pyproject.toml .github/scripts/evalgate_gate.py
           mypy --strict .github/scripts/evalgate_gate.py
 
+      - name: Verify backend Docker image build
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -f backend/Dockerfile backend/
+
   frontend:
     name: Frontend Typecheck, Lint & Build
     runs-on: ubuntu-latest
@@ -104,13 +111,13 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         timeout-minutes: 2
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         timeout-minutes: 3
         with:
           node-version: "20"
@@ -125,12 +132,21 @@ jobs:
           set -euo pipefail
           npm ci
 
-      - name: Run typecheck, lint, and build
+      - name: Audit production dependencies
+        working-directory: frontend
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm audit --omit=dev --audit-level=high
+
+      - name: Run unit tests, typecheck, lint, and build
         working-directory: frontend
         timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
+          npm test
           npm run typecheck
           npm run lint
           npm run build

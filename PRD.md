@@ -8,7 +8,7 @@
 
 ## 1. Problem Statement & Product Goal
 
-When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g., switching from fixed `regex-512` to `ast-treesitter`), or swap models (e.g., `gemini-1.5-pro` to `gemini-2.0-flash`) on a GitHub Pull Request, regressions slip silently past unit tests:
+When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g., switching from fixed `regex-512` to `ast-treesitter`), or swap models (e.g., `gemini-3.5-flash-lite` to `gemini-3.8-flash`) on a GitHub Pull Request, regressions slip silently past unit tests:
 - Broken structured JSON outputs (`SchemaValidationError`, invalid enums, extra properties, markdown-fenced payloads).
 - Hallucinated file paths or ungrounded citations on RAG queries.
 - Latency regressions breaching p95 budgets (`>1,000ms`) or unexpected token cost spikes.
@@ -38,9 +38,10 @@ When engineering teams change an LLM prompt, adjust RAG chunking parameters (e.g
   3. `/suites` — Versioned Golden Suites Manager, contract schema viewer, single-case creator, and bulk JSONL importer.
   4. `/policies` — Gate Policy Configurator with live GitHub PR Rendered/Markdown & workflow YAML preview.
 - **Model & Target Execution Modes:**
-  - Direct provider execution: **Gemini API** (`gemini-2.0-flash`, `gemini-1.5-pro`, `gemini-2.0-pro-exp`), **OpenAI-Compatible** endpoints, and built-in **Deterministic Mock Provider** (`mock-deterministic`).
+  - Direct provider execution: **Gemini API** (`gemini-3.5-flash-lite`, `gemini-helium`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus custom valid IDs), **OpenAI-Compatible** endpoints (origin-bound credentials), and built-in **Deterministic Mock Provider** (`mock-deterministic`).
   - **HTTP Endpoint Mode** for evaluating staging/PR deployment URLs with strict SSRF protection.
-- **Hybrid Grading:** Draft 2020-12 JSON Schema validation + citation/expected-fact grounding checks + 1–5 rubric LLM-as-Judge scoring.
+- **Multi-Project Workspaces & Operator Auth:** Switch/create projects via `GET/POST /api/v1/projects`, with production operator login (`/login`, `evalgate_session`, `guardRead()`).
+- **Hybrid 3-Stage Grading:** Stage 1 Draft 2020-12 JSON Schema validation + Stage 2 citation/expected-fact grounding checks + Stage 3 1–5 rubric LLM-as-Judge scoring (`judge_source`: `"llm"` vs `"heuristic"`).
 - **GitHub Integration:** Sticky PR comment (`<!-- evalgate:report -->`) + commit status check (`evalgate / codebase-ai-core`).
 
 ### Explicitly Out of Scope (Post-MVP)

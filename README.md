@@ -10,7 +10,7 @@ Catch Draft 2020-12 JSON Schema breakage, ungrounded file citations, p95 latency
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 ![Redis + ARQ](https://img.shields.io/badge/Redis_%2B_ARQ-Async_Worker-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
-![Tests: 58 Passed](https://img.shields.io/badge/pytest-58_passed-1f8a3b?style=flat-square)
+![Tests: 78 pytest + 9 frontend](https://img.shields.io/badge/tests-78_pytest_%2B_9_node-1f8a3b?style=flat-square)
 
 > **4 Dashboard Surfaces:** **Runs Explorer** (`/`) · **Side-by-Side Diff Inspector** (`/runs/[id]`) · **Versioned Golden Suites** (`/suites`) · **Gate Policy & Live PR Preview** (`/policies`)
 
@@ -65,9 +65,9 @@ flowchart LR
   4. **`mock-deterministic`:** Zero-network deterministic provider for offline dev/CI, explicitly tagged with a neutral **`MOCK`** badge across the UI and PR Gate summaries.
 - **Generic `Prompt / Config Variant` Tracking:** Free-text variant field in the **Run eval** modal (optional, defaults to `"default"`) supporting non-RAG apps (agents, classifiers, extractors) while keeping `chunking` backwards-compatible on the API and DB (`configVariant` accepted as an alias on `POST /api/v1/runs`).
 - **3-Stage Grading Pipeline & Judge Provenance (`app/services/graders.py`):**
-  1. **Draft 2020-12 JSON Schema Validator** with O(n) markdown-fence rejection (`$` root diagnostics on malformed or wrapped JSON).
-  2. **Grounded Citation & Fact Checker** verifying cited repository file paths and expected-fact coverage.
-  3. **Rubric Judge (`EVALGATE_JUDGE_MODEL`, default `gemini-3.5-flash-lite`)** returning a 1.0–5.0 score and concise rationale with fence/thinking-part unwrapping and single `429` retry. Falls back cleanly to deterministic heuristic scoring when unconfigured or failing, persisting explicit **`judge_source`** (`"llm"` vs `"heuristic"`) rendered as **`LLM Judge`** / **`Heuristic`** badges in Diff Inspector.
+  1. **Stage 1 — Draft 2020-12 JSON Schema Validator** with O(n) markdown-fence rejection, `FORMAT_CHECKER`, top-level array support, `NaN`/`Infinity` rejection, and `$` root diagnostics.
+  2. **Stage 2 — Grounded Citation & Fact Checker** verifying cited repository file paths (`src/`, `lib/`, `app/`, etc.) and expected-fact coverage with word-boundary matching.
+  3. **Stage 3 — LLM-as-Judge Rubric Scorer (`EVALGATE_JUDGE_MODEL`, default `gemini-3.5-flash-lite`)** returning a 1.0–5.0 score and concise rationale inside untrusted-output delimiters with fence/thinking-part unwrapping, non-finite/`bool` score rejection, and single `429` retry. Falls back cleanly to deterministic heuristic scoring when unconfigured or failing, persisting explicit **`judge_source`** (`"llm"` vs `"heuristic"`) rendered as **`LLM Judge`** / **`Heuristic`** badges in Diff Inspector.
 - **Granular, Redacted Provider Error Telemetry:** Transport/auth/timeout/429 failures persist a bounded (`<= 512` chars), pre-redacted `provider_error` on `eval_results` with `schema_valid=true` and `schema_errors=[]`, keeping endpoint/key outages unmistakably separate from model JSON Schema regressions.
 - **Race-Safe Superseding, Resume & Reaper (`app/worker/tasks.py`):** Force-pushes cancel older `RUNNING` PR jobs (`CANCELLED`), per-case retries (`MAX_CASE_TRIES = 4`) resume idempotently (`ON CONFLICT DO NOTHING`), and a 60s ARQ cron (`reap_stale_runs`) fail-closes jobs whose heartbeat expires after 5 minutes.
 
@@ -76,10 +76,10 @@ flowchart LR
 ## Security & Reliability Highlights
 
 - **Salted SHA-256 API Keys & Anti-Enumeration:** Tokens (`eg_live_<prefix>_<secret>`) use 16-byte CSPRNG salts and constant-time `hmac.compare_digest` verification. Operator keys carry `projects:read`/`projects:write` in addition to project scopes; cross-project lookups return `404` rather than `403`.
-- **SSRF Connection Pinning (`app/core/ssrf.py`):** Blocks loopback, RFC 1918, link-local/cloud metadata (`169.254.169.254`, `fd00:ec2::254`), site-local (`fec0::/10`), CGNAT (`100.64.0.0/10`), non-global, and unwrapped IPv4-mapped IPv6 targets; pins TCP connections to validated IPs; disables redirects (`follow_redirects=False`); and caps responses at `1 MiB` (`8 KiB` on errors). Local Ollama/vLLM loopback access requires `EVALGATE_ALLOW_LOCAL_TARGETS=true` and is forcibly disabled when `ENVIRONMENT=production`.
-- **Synchronous Secret Redaction:** `sanitize_provider_error()` runs `redact_secrets()` *before* collapsing whitespace and bounding length (scrubbing Bearer/`x-goog-api-key` headers, `AIza`, `sk-`, GitHub tokens, `eg_live_`, PEM keys, and Postgres/Redis DSN passwords across logs, API errors, and DB persistence).
-- **Hardened Next.js 15 BFF (`frontend/src/lib/bff/`):** Server-only secret isolation (`assertServerOnly()`), `Origin`/`Referer` + `Sec-Fetch-Site` CSRF validation, timing-safe HMAC operator session cookies (`EVALGATE_ALLOW_DEMO_MUTATIONS=false` default, ignored in production), atomic Redis ZSET sliding-window per-IP rate limiting, path-traversal checks (`isValidResourceId`), streaming body caps (`413`), and security headers.
-- **Container & CI Defaults:** [`backend/Dockerfile`](backend/Dockerfile) runs multi-stage `python:3.12-slim` as non-root `uid=10001:10001` (`evalgate`). [`docker-compose.yml`](docker-compose.yml) binds ports strictly to `127.0.0.1` with `no-new-privileges:true`.
+- **SSRF Connection Pinning & Origin-Bound Credentials (`app/core/ssrf.py`, `app/providers/openai_compatible.py`):** Blocks loopback, RFC 1918, link-local/cloud metadata (`169.254.169.254`, `fd00:ec2::254`), site-local (`fec0::/10`), CGNAT (`100.64.0.0/10`), non-global, and unwrapped IPv4-mapped IPv6 targets; pins TCP connections to validated IPs; disables redirects (`follow_redirects=False`); and caps responses at `1 MiB` (`8 KiB` on errors). Server-held `OPENAI_API_KEY` is attached **only** when the target origin strictly matches `effective_openai_base_url`. Local Ollama/vLLM loopback access requires `EVALGATE_ALLOW_LOCAL_TARGETS=true` and is forcibly disabled when `ENVIRONMENT=production`.
+- **Synchronous Unified Secret Redaction:** `sanitize_provider_error()` runs `redact_secrets()` *before* collapsing whitespace and bounding length across Python, Next.js BFF, and the PR Gate CLI (scrubbing Bearer/Basic/`x-api-key`/`x-goog-api-key` headers, query params, `AIza`, `sk-`, GitHub tokens, `eg_live_`, PEM keys, and URL/Postgres/Redis DSN credentials).
+- **Hardened Next.js 15 BFF & Operator Auth (`frontend/src/lib/bff/`):** Server-only secret isolation (`assertServerOnly()`), `guardRead()` session enforcement on all `GET /api/*` routes and SSR fetches in production (`/login`, `/api/auth/{login,logout,session}`), `Origin`/`Referer` + `Sec-Fetch-Site` CSRF validation, timing-safe HMAC operator session cookies (`EVALGATE_ALLOW_DEMO_MUTATIONS=false` default, ignored in production), atomic Redis ZSET sliding-window per-IP rate limiting (`EVALGATE_TRUST_PROXY=false` default), `redirect: "manual"`, path-traversal checks (`isValidResourceId`), streaming body caps (`413`), CSP/HSTS headers, and disabled `/docs` in production.
+- **Container & SHA-Pinned CI Defaults:** [`backend/Dockerfile`](backend/Dockerfile) runs deterministic multi-stage `python:3.12-slim` (no `apt-get upgrade`) as non-root `uid=10001:10001` (`evalgate`). [`docker-compose.yml`](docker-compose.yml) binds ports strictly to `127.0.0.1` with `no-new-privileges:true` and runs a one-shot `backend-migrate` service (`alembic upgrade head`) before `backend-api` and `backend-worker` start. GitHub Actions workflows pin every action to a full 40-char Node 24 commit SHA.
 
 ---
 
@@ -129,7 +129,7 @@ cd frontend && npm install && npm run dev
 ```bash
 docker compose --profile app up -d --wait
 ```
-Verified live: both `backend-api` and `backend-worker` reach `(healthy)` running as `uid=10001(evalgate)`, with `/healthz` and `/readyz` returning HTTP `200`.
+One-shot `backend-migrate` runs `alembic upgrade head` automatically before `backend-api` and `backend-worker` start as non-root `uid=10001(evalgate)`, with `/healthz` and `/readyz` returning HTTP `200`.
 
 ---
 
@@ -143,6 +143,7 @@ EVALGATE_CLI_ALLOW_LOCALHOST=true \
 EVALGATE_API_URL=http://127.0.0.1:8000 \
 FRONTEND_BASE_URL=http://localhost:3000 \
 EVALGATE_API_KEY="<project-scoped eg_live_ key>" \
+EVALGATE_PROJECT_SLUG="acme/codebase-ai" \
 SUITE_NAME="codebase-ai-core" \
 PROVIDER="mock-deterministic" \
 MODEL="mock-deterministic" \
@@ -168,8 +169,10 @@ python3 .github/scripts/evalgate_gate.py
 | `EVALGATE_DASHBOARD_SECRET` | *(empty)* | HMAC secret for operator session cookie (fail-closed) |
 | `EVALGATE_ALLOW_DEMO_MUTATIONS` | `false` | Local non-prod UI write opt-in (ignored in production) |
 | `DEFAULT_PROJECT_SLUG` | `acme/codebase-ai` | Fallback active project when no cookie/header is set |
-| `GEMINI_API_KEY` | *(empty)* | Enables live Gemini generation & Stage 2 LLM Judge |
-| `EVALGATE_JUDGE_MODEL` | `gemini-3.5-flash-lite` | Gemini model used by Stage 2 rubric judge |
+| `EVALGATE_TRUST_PROXY` | `false` | Trust `x-forwarded-for` / `x-real-ip` in BFF rate limiting (enable only behind a reverse proxy) |
+| `EVALGATE_PROJECT_SLUG` | *(empty)* | Optional strict `owner/repo` header selector (`X-EvalGate-Project`) for BFF and PR Gate CLI |
+| `GEMINI_API_KEY` | *(empty)* | Enables live Gemini generation & Stage 3 LLM Judge |
+| `EVALGATE_JUDGE_MODEL` | `gemini-3.5-flash-lite` | Gemini model used by Stage 3 rubric judge |
 | `OPENAI_API_KEY` / `OPENAI_COMPATIBLE_API_KEY` | *(empty)* | Credentials for `openai-compatible` provider |
 | `OPENAI_BASE_URL` / `OPENAI_COMPATIBLE_BASE_URL` | `https://api.openai.com/v1` | Endpoint base URL (OpenAI, Groq, OpenRouter, Ollama, vLLM) |
 | `OPENAI_COMPATIBLE_DEFAULT_MODEL` | `gpt-4o-mini` | Default model shown for `openai-compatible` |
@@ -184,14 +187,14 @@ python3 .github/scripts/evalgate_gate.py
 ## Verification Commands
 
 ```bash
-# Backend lint, strict typecheck (62 source files), migrations (4), and 58-test pytest suite
+# Backend lint, strict typecheck (63 source files), migrations (5), and 78-test pytest suite
 cd backend
 alembic upgrade head
 .venv/bin/ruff check . && .venv/bin/mypy app tests && .venv/bin/pytest -v
 
-# Frontend typecheck, ESLint, and Next.js 15 production build
+# Frontend audit, unit tests (9), typecheck, ESLint, and Next.js 15 production build
 cd ../frontend
-npm run typecheck && npm run lint && npm run build
+npm audit --omit=dev --audit-level=high && npm test && npm run typecheck && npm run lint && npm run build
 
 # CI gate script syntax, lint, and strict typecheck (from repo root)
 cd ..

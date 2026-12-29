@@ -35,6 +35,7 @@ erDiagram
 | `20261220_0002` | `20261204_0001` | Nullable `api_keys.project_id` (operator/workspace keys) + `projects.display_name` |
 | `20261220_0003` | `20261220_0002` | Nullable `eval_results.provider_error` (`VARCHAR(512)`) for bounded, redacted provider telemetry |
 | `20261220_0004` | `20261220_0003` | `eval_results.judge_source` (`VARCHAR(16)`, `DEFAULT 'heuristic'`, check `('llm', 'heuristic')`) |
+| `20261229_0005` | `20261220_0004` | `eval_runs.critical_regressed_count` (`INTEGER`, `NOT NULL DEFAULT 0`) for cross-surface regression parity |
 
 ---
 
@@ -62,7 +63,7 @@ Stores repository configuration corresponding to `REPO_META` (`acme/codebase-ai`
 
 ---
 
-### 2.2 `api_keys`
+### 3.2 `api_keys`
 Stores salted SHA-256 hashes of project CI and API credentials. Raw keys are displayed once at creation and never persisted.
 
 | Column | Type | Constraints | Notes |
@@ -86,13 +87,13 @@ Stores salted SHA-256 hashes of project CI and API credentials. Raw keys are dis
 
 ---
 
-### 2.3 `suites`
+### 3.3 `suites`
 Logical container for a repository's golden evaluation suite (`codebase-ai-core`).
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Suite identifier |
-| `project_id` | `UUID` | `NULLABLE REFERENCES projects(id) ON DELETE CASCADE` | Owning project for project-scoped CI keys; `NULL` for operator/workspace keys (`20261220_0002`) |
+| `project_id` | `UUID` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` | Owning project (`NOT NULL`) |
 | `slug` | `VARCHAR(120)` | `NOT NULL` | Short slug matching `REPO_META.suiteName` (`codebase-ai-core`) |
 | `name` | `VARCHAR(160)` | `NOT NULL` | Display suite name |
 | `description` | `TEXT` | `NOT NULL DEFAULT ''` | Suite purpose description |
@@ -103,7 +104,7 @@ Logical container for a repository's golden evaluation suite (`codebase-ai-core`
 
 ---
 
-### 2.4 `dataset_versions`
+### 3.4 `dataset_versions`
 Immutable/semver-tagged snapshots of a golden suite (`v2.2` = 19 cases, `v2.3` = 22 cases, `v2.4` = 25 cases).
 
 | Column | Type | Constraints | Notes |
@@ -123,7 +124,7 @@ Immutable/semver-tagged snapshots of a golden suite (`v2.2` = 19 cases, `v2.3` =
 
 ---
 
-### 2.5 `test_cases`
+### 3.5 `test_cases`
 Individual golden test definitions mapping 1:1 to `GoldenTestCase` (`TC-001`..`TC-025`).
 
 | Column | Type | Constraints | Notes |
@@ -152,7 +153,7 @@ Individual golden test definitions mapping 1:1 to `GoldenTestCase` (`TC-001`..`T
 
 ---
 
-### 2.6 `gate_policies`
+### 3.6 `gate_policies`
 Stores blocking gate thresholds & GitHub protection rules matching `GatePolicy` 1:1.
 
 | Column | Type | Constraints | Notes |
@@ -174,14 +175,14 @@ Stores blocking gate thresholds & GitHub protection rules matching `GatePolicy` 
 
 ---
 
-### 2.7 `eval_runs`
+### 3.7 `eval_runs`
 Represents an execution of a golden suite against a branch/PR/commit, mapping 1:1 to `EvalRun`.
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Internal immutable run UUID |
 | `slug` | `VARCHAR(64)` | `NULLABLE` | Optional human-readable identifier (e.g. `run-pr-42` for seed parity); API resolves `{run_id}` by UUID or `slug` |
-| `project_id` | `UUID` | `NULLABLE REFERENCES projects(id) ON DELETE CASCADE` | Owning project for project-scoped CI keys; `NULL` for operator/workspace keys (`20261220_0002`) |
+| `project_id` | `UUID` | `NOT NULL REFERENCES projects(id) ON DELETE CASCADE` | Owning project (`NOT NULL`) |
 | `dataset_version_id` | `UUID` | `NOT NULL REFERENCES dataset_versions(id)` | Evaluated snapshot |
 | `baseline_run_id` | `UUID` | `NULLABLE REFERENCES eval_runs(id) ON DELETE SET NULL` | Self-FK to paired latest `PASS` `main` baseline (`NULL` on first bootstrap run) |
 | `superseded_by_run_id` | `UUID` | `NULLABLE REFERENCES eval_runs(id) ON DELETE SET NULL` | Self-FK populated when newer PR force-push cancels this run |
@@ -201,7 +202,8 @@ Represents an execution of a golden suite against a branch/PR/commit, mapping 1:
 | `total_cases` | `INTEGER` | `NOT NULL` | Total cases in dataset version |
 | `evaluated_cases` | `INTEGER` | `NOT NULL DEFAULT 0` | Live progress numerator (`15/25`) |
 | `passed_cases` | `INTEGER` | `NOT NULL DEFAULT 0` | Passing case count |
-| `regressed_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Baseline PASS -> Candidate FAIL count |
+| `regressed_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Baseline PASS -> Candidate FAIL count (excluding provider/transport errors) |
+| `critical_regressed_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Critical-weight regressions excluding provider errors (`20261229_0005`) |
 | `improved_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Baseline FAIL -> Candidate PASS count |
 | `pass_rate` | `NUMERIC(5,2)` | `NOT NULL DEFAULT 0.0` | Live `(passed_cases / NULLIF(evaluated_cases, 0)) * 100`, finalized over `total_cases` |
 | `pass_rate_delta` | `NUMERIC(6,2)` | `NULLABLE` | Delta vs baseline (null when no prior passing baseline) |
@@ -235,7 +237,7 @@ Represents an execution of a golden suite against a branch/PR/commit, mapping 1:
 
 ---
 
-### 2.8 `eval_results`
+### 3.8 `eval_results`
 Per-case grading output for each run, paired with `baseline_result_id` to materialize `CaseComparison` & `SideResult`.
 
 | Column | Type | Constraints | Notes |
@@ -271,10 +273,10 @@ Per-case grading output for each run, paired with `baseline_result_id` to materi
 
 ---
 
-## 3. Seed Data Parity Rules
+## 4. Seed Data Parity Rules
 
-An idempotent CLI seed script (`python -m app.db.seed`) initializes PostgreSQL so local full-stack runs match [frontend/src/lib/mock-data.ts](./frontend/src/lib/mock-data.ts) identically:
+An idempotent CLI seed script (`python -m app.db.seed`) initializes PostgreSQL using canonical fixtures in [backend/app/db/seed_data.py](./backend/app/db/seed_data.py) matching [frontend/src/lib/types.ts](./frontend/src/lib/types.ts):
 1. Project `acme/codebase-ai` (`default_branch = 'main'`).
 2. Suite `codebase-ai-core` with 3 versions: `v2.2` (`19` cases), `v2.3` (`22` cases), `v2.4` (`25` cases, `is_active = true`).
 3. `DEFAULT_GATE_POLICY` row attached to `acme/codebase-ai`.
-4. All 10 `EVAL_RUNS` (`run-main-37` through `run-pr-42`, populated with `slug` matching frontend IDs) and corresponding `eval_results` rows preserving exact verdicts, metrics, and `TC-003`/`TC-004`/`TC-005`/`TC-006` diff payloads.
+4. All 10 seeded `eval_runs` (`run-main-37` through `run-pr-42` + `run-canary-43`, populated with `slug` matching frontend IDs) and corresponding `eval_results` rows preserving exact verdicts, metrics, and `TC-003`/`TC-004`/`TC-005`/`TC-006` diff payloads.

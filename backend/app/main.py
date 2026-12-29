@@ -72,7 +72,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_allow_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-Id"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-API-Key",
+            "X-Request-Id",
+            "X-EvalGate-Project",
+        ],
         expose_headers=["X-Request-Id"],
     )
 

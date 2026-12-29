@@ -38,6 +38,27 @@ services:
       retries: 10
       start_period: 3s
 
+  backend-migrate:
+    profiles: ["app"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: evalgate-backend-migrate
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-evalgate}:${POSTGRES_PASSWORD:-evalgate}@postgres:5432/${POSTGRES_DB:-evalgate}
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend-api:
     profiles: ["app"]
     build:
@@ -77,6 +98,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      backend-migrate:
+        condition: service_completed_successfully
 
   backend-worker:
     profiles: ["app"]
@@ -116,6 +139,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      backend-migrate:
+        condition: service_completed_successfully
 
 volumes:
   evalgate_pg_data:

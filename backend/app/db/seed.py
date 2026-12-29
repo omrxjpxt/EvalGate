@@ -12,6 +12,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.security import (
     OPERATOR_SCOPES,
     PROJECT_SCOPES,
@@ -479,7 +480,10 @@ async def seed_database(
         .scalars()
         .first()
     )
-    env_override = os.environ.get("EVALGATE_API_KEY", "").strip()
+    env_override = (
+        os.environ.get("EVALGATE_API_KEY", "").strip()
+        or get_settings().evalgate_api_key.get_secret_value().strip()
+    )
     effective_raw = raw_api_key or (env_override if env_override.startswith("eg_live_") else None)
 
     if issue_operator_key:
@@ -505,7 +509,7 @@ async def seed_database(
                 (
                     await session.execute(
                         select(ApiKey).where(
-                            ApiKey.project_id == project.id,
+                            (ApiKey.project_id == project.id) | (ApiKey.project_id.is_(None)),
                             ApiKey.key_prefix == prefix,
                             ApiKey.revoked_at.is_(None),
                         )

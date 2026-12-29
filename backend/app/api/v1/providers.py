@@ -81,7 +81,9 @@ async def get_providers_status(
                 configured=gemini_ready,
                 simulated=False,
                 allow_local_targets=False,
-                missing_env_hint=None if gemini_ready else "Set GEMINI_API_KEY in backend .env.",
+                missing_env_hint=(
+                    None if gemini_ready else "Set GEMINI_API_KEY in repository-root .env."
+                ),
                 default_base_url=None,
                 default_model=DEFAULT_GEMINI_MODEL,
                 supported_models=list(SUPPORTED_GEMINI_MODELS),

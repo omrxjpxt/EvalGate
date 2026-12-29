@@ -42,8 +42,7 @@
   }
 
   h1,
-  h2,
-  .hd {
+  h2 {
     font-family: -apple-system, "SF Pro Display", var(--font-sans), "Inter",
       sans-serif;
     letter-spacing: -0.03em;

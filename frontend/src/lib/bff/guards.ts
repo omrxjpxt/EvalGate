@@ -231,7 +231,7 @@ function normalizeValidatedIp(raw: string | null | undefined): string | null {
   return net.isIP(candidate) !== 0 ? candidate : null;
 }
 
-function extractClientIp(req: Request, trustProxy: boolean): string {
+export function extractClientIp(req: Request, trustProxy: boolean): string {
   if (!trustProxy) {
     return "127.0.0.1";
   }

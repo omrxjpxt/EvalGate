@@ -23,6 +23,7 @@ MAX_ERROR_LOG_CHARS = 400
 HTTP_TIMEOUT_SEC = 15.0
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_PROJECT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _AWS_IPV6_METADATA = ipaddress.ip_address("fd00:ec2::254")
@@ -246,12 +247,24 @@ def _format_error_snippet(payload: Any, *, api_key: str) -> str:
     return _sanitize_text(redacted, max_len=MAX_ERROR_LOG_CHARS)
 
 
+def _validate_project_slug(raw_slug: str) -> str | None:
+    cleaned = raw_slug.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 129 or ".." in cleaned or not _PROJECT_SLUG_RE.fullmatch(cleaned):
+        raise ValueError(
+            "EVALGATE_PROJECT_SLUG must match strict 'owner/repo' lowercase format."
+        )
+    return cleaned
+
+
 def _http_json(
     url: str,
     *,
     api_key: str,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
+    project_slug: str | None = None,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> tuple[int, Any]:
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -260,6 +273,8 @@ def _http_json(
         "Accept": "application/json",
         "User-Agent": "EvalGate-CI-Gate/1.0",
     }
+    if project_slug:
+        headers["X-EvalGate-Project"] = project_slug
     if body is not None:
         headers["Content-Type"] = "application/json"
 
@@ -350,6 +365,7 @@ def main() -> int:
         timeout_sec = _parse_bounded_float(
             "TIMEOUT_SEC", "600", minimum=10.0, maximum=840.0
         )
+        project_slug = _validate_project_slug(_env("EVALGATE_PROJECT_SLUG"))
     except ValueError as exc:
         safe_msg = _redact_secrets(str(exc), extra_secrets=(api_key,))
         print(f"Configuration error: {safe_msg}", file=sys.stderr)
@@ -394,6 +410,7 @@ def main() -> int:
             api_key=api_key,
             method="POST",
             payload=trigger_payload,
+            project_slug=project_slug,
             timeout=min(HTTP_TIMEOUT_SEC, timeout_sec),
         )
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
@@ -432,6 +449,7 @@ def main() -> int:
                 detail_url,
                 api_key=api_key,
                 method="GET",
+                project_slug=project_slug,
                 timeout=req_timeout,
             )
         except (

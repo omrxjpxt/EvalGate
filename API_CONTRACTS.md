@@ -1,8 +1,8 @@
 # EvalGate — Backend API Contracts (`/api/v1`)
 
 **Server:** FastAPI (`Python 3.12+`, Pydantic v2 `CamelModel`)  
-**Source Type Contract:** [frontend/src/lib/types.ts](./frontend/src/lib/types.ts) · [frontend/src/lib/mock-data.ts](./frontend/src/lib/mock-data.ts)  
-**Design Goal:** Every response payload uses exact `camelCase` keys and compatible values so `/frontend` can replace `mock-data.ts` fetches with live API calls without rewriting UI components.
+**Source Type Contract:** [frontend/src/lib/types.ts](./frontend/src/lib/types.ts) · [backend/app/db/seed_data.py](./backend/app/db/seed_data.py)  
+**Design Goal:** Every response payload uses exact `camelCase` keys matching `/frontend/src/lib/types.ts`, and request DTOs enforce `extra="forbid"` to reject unknown fields cleanly.
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1.1 Headers & Authentication
 - **API / CI Auth:** `Authorization: Bearer <EVALGATE_API_KEY>` (also accepts `X-API-Key: <EVALGATE_API_KEY>`). Required on all `/api/v1/*` endpoints outside `/healthz` and `/readyz`.
-- **Dashboard Access Pattern & BFF Guardrails:** Next.js 15 Server Components and Route Handlers inject `EVALGATE_API_KEY` strictly server-side so credentials never reach browser JS bundles. Mutating BFF handlers (`POST /api/runs`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) validate `Sec-Fetch-Site` and `Origin`/`Referer` against `FRONTEND_BASE_URL`, enforce streaming payload caps (`413 PAYLOAD_TOO_LARGE`) and atomic Redis ZSET per-IP rate limiting, and require either an HTTP-only signed operator session cookie (`EVALGATE_DASHBOARD_SECRET`) or non-production opt-in (`EVALGATE_ALLOW_DEMO_MUTATIONS=true`; defaults `false` in `.env.example` / `frontend/.env.example` and ignored when `NODE_ENV=production`).
+- **Dashboard Access Pattern & BFF Guardrails:** Next.js 15 Server Components and Route Handlers inject `EVALGATE_API_KEY` strictly server-side so credentials never reach browser JS bundles. In production (`NODE_ENV=production`), `guardRead()` enforces a valid signed HTTP-only `evalgate_session` cookie across all `GET /api/*` routes and SSR fetches (redirecting unauthenticated users to `/login`). Mutating BFF handlers (`POST /api/runs`, `POST /api/projects`, `POST /api/projects/active`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) validate `Sec-Fetch-Site` and `Origin`/`Referer` against `FRONTEND_BASE_URL`, enforce streaming payload caps (`413 PAYLOAD_TOO_LARGE`) and atomic Redis ZSET per-IP rate limiting (`429 RATE_LIMITED` at the BFF layer), and require either an HTTP-only signed operator session cookie (`EVALGATE_DASHBOARD_SECRET`) or non-production opt-in (`EVALGATE_ALLOW_DEMO_MUTATIONS=true`; defaults `false` in `.env.example` / `frontend/.env.example` and ignored when `NODE_ENV=production`). All server-side BFF fetches pass `redirect: "manual"` and reject upstream `3xx` redirects with `502 UPSTREAM_ERROR`.
 - **SSE Route Passthrough (`GET /api/runs/[id]/stream`):** Next.js BFF Route Handler sets `export const runtime = "nodejs"; export const dynamic = "force-dynamic";`, pipes `upstream.body` unbuffered with `X-Accel-Buffering: no`, and forwards `request.signal` via `AbortController` to close FastAPI/Redis listeners when clients disconnect.
 - **Correlation Header:** Clients may supply `X-Request-Id`; API always echoes `X-Request-Id` on every response (including errors).
 - **Default Project Resolution:** Project-scoped endpoints accept `{project_slug}` URL-encoded (e.g., `acme%2Fcodebase-ai`) or expose project-scoped convenience defaults via `X-EvalGate-Project: acme/codebase-ai`.
@@ -51,7 +51,7 @@ All `4xx`/`5xx` errors return:
 | `409` | `RUN_ALREADY_ACTIVE` | Duplicate `RUNNING` job for `(commitSha, datasetVersion, model, chunking)` |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds streaming cap (e.g. `> 1 MiB` JSONL import, `> 64 KiB` run/policy, `> 128 KiB` case) |
 | `422` | `VALIDATION_ERROR` | Pydantic / JSON Schema / SSRF URL guardrail rejection (`details[]` populated) |
-| `429` | `RATE_LIMITED` | Too many concurrent run triggers per project |
+| `429` | `RATE_LIMITED` | Enforced at the Next.js BFF per-IP Redis sliding-window limiter (`POST /api/auth/login`, `POST /api/runs`, suite/policy writes, project switches) |
 | `503` | `DEPENDENCY_UNAVAILABLE` | PostgreSQL unreachable or Redis ping `> 200ms` on `/readyz` |
 
 ### 1.4 Timestamp Compatibility (`completedAt`)
@@ -149,6 +149,7 @@ Powers `/` (`RunsExplorer` + sticky right inspector) and `⌘K` palette run look
       "totalCases": 25,
       "passedCases": 22,
       "regressedCount": 3,
+      "criticalRegressedCount": 3,
       "improvedCount": 1,
       "passRate": 88.0,
       "passRateDelta": -8.0,
@@ -204,7 +205,7 @@ Triggers an asynchronous evaluation run from CI (`.github/workflows/evalgate-pr-
   "branch": "canary/gemini-2-pro",
   "commitSha": "7b4f91e",
   "prNumber": null,
-  "title": "Manual eval sweep: gemini-2.0-pro-exp + ast-treesitter",
+  "title": "Manual eval sweep: gemini-3.5-flash-lite + ast-treesitter",
   "author": "maya.chen",
   "suiteName": "codebase-ai-core",
   "suiteVersion": "v2.4",
@@ -262,7 +263,7 @@ Powers `/runs/[id]` (`RunDiffInspector`), `CaseBarcode`, and `/policies` live sa
       "expectedSummary": "file_path is src/auth/jwt.ts · symbol_kind is 'function' · line_range is integer tuple [42, 68]",
       "baseline": {
         "verdict": "PASS",
-        "model": "gemini-1.5-pro",
+        "model": "gemini-3.5-flash-lite",
         "chunking": "regex-512",
         "latencyMs": 540,
         "costUsd": 0.0017,
@@ -278,7 +279,7 @@ Powers `/runs/[id]` (`RunDiffInspector`), `CaseBarcode`, and `/policies` live sa
       },
       "candidate": {
         "verdict": "FAIL",
-        "model": "gemini-2.0-flash",
+        "model": "gemini-3.8-flash",
         "chunking": "ast-treesitter",
         "latencyMs": 622,
         "costUsd": 0.0009,
@@ -420,21 +421,34 @@ Validates ranges (`minPassRatePct` 0..100, `maxPassDropPct` 0..50, `minAvgJudgeS
 
 ---
 
-## 3. Frontend BFF & Backend API Mapping
+## 3. Next.js BFF Auth & Project Switching Routes
+
+| BFF Route | Auth / Guard | Behavior |
+| :--- | :--- | :--- |
+| `POST /api/auth/login` | Same-origin CSRF + Redis rate limit (`10 / 60s`) + `4 KiB` body cap | Constant-time SHA-256 check against `EVALGATE_DASHBOARD_SECRET`; sets HTTP-only `evalgate_session` (`SameSite=Lax`, `Secure` in prod/HTTPS) |
+| `POST /api/auth/logout` | Same-origin CSRF | Clears `evalgate_session` (`Max-Age=0`) |
+| `GET /api/auth/session` | Public status check | Returns `{ authenticated, required, configured, subject }` without exposing secrets |
+| `POST /api/projects` | `guardMutation()` + body cap | Proxies `POST /api/v1/projects`, returns one-time `eg_live_...` CI key once, and sets `evalgate_project` cookie |
+| `POST /api/projects/active` | `guardMutation()` + `4 KiB` body cap | Validates `owner/repo` slug via `isValidProjectSlug()`, confirms access via `GET /api/v1/projects/{slug}`, and sets HTTP-only `evalgate_project` cookie |
+
+---
+
+## 4. Frontend BFF & Backend API Mapping
 
 | Frontend Surface / Helper (`api-server.ts` / `api-client.ts`) | Next.js BFF Route | Target Backend Endpoint |
 | :--- | :--- | :--- |
-| `AppShell` header & `fetchProjectMeta()` | SSR server fetch | `GET /api/v1/projects/{slug}` |
+| `/login` operator sign-in & sign-out controls | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/session` | BFF-local (`EVALGATE_DASHBOARD_SECRET`) |
+| `AppShell` header & `fetchProjectMeta()` | SSR server fetch (`cache()`) | `GET /api/v1/projects/{slug}` |
 | `AppShell` Project Switcher & `+ New project` | `GET` / `POST /api/projects` & `POST /api/projects/active` | `GET` / `POST /api/v1/projects` (cookie-backed active project) |
-| `AppShell` Run eval modal provider badges | `GET /api/providers/status` | `GET /api/v1/providers/status` |
-| `RunsExplorer` (`fetchRunsList` / `fetchRunsBff`) | `GET /api/runs` | `GET /api/v1/runs` (includes `provider`, `providerErrorCount`, `outcomeTrack`, `topRegressions`) |
-| `AppShell` Run eval modal (`createEvalRunBff`) & SSE | `POST /api/runs` & `GET /api/runs/[id]/stream` | `POST /api/v1/runs` & `GET /api/v1/runs/{id}/stream` |
-| `RunDiffInspector` (`fetchRunDetail` / `fetchRunDetailBff`) | `GET /api/runs/[id]` | `GET /api/v1/runs/{id}` |
-| `SuitesManager` (`fetchSuiteVersions` / `fetchSuiteCasesBff`) | `GET /api/suites/[slug]/versions` & `/cases` | `GET /api/v1/suites/codebase-ai-core/versions` & `/cases` |
-| `SuitesManager` Add Case / Import JSONL | `POST /api/suites/[slug]/cases` & `/import` | `POST /api/v1/suites/codebase-ai-core/cases` & `/import` |
-| `PolicyConfigurator` Load / Save (`saveGatePolicyBff`) | `GET` / `PUT /api/policies` | `GET` / `PUT /api/v1/policies` |
+| `AppShell` Run eval modal provider badges | `GET /api/providers/status` (`guardRead`) | `GET /api/v1/providers/status` |
+| `RunsExplorer` (`fetchRunsList` / `fetchRunsBff`) | `GET /api/runs` (`guardRead`) | `GET /api/v1/runs` (includes `provider`, `providerErrorCount`, `criticalRegressedCount`, `outcomeTrack`, `topRegressions`) |
+| `AppShell` Run eval modal (`createEvalRunBff`) & SSE | `POST /api/runs` & `GET /api/runs/[id]/stream` (`guardRead`) | `POST /api/v1/runs` & `GET /api/v1/runs/{id}/stream` |
+| `RunDiffInspector` (`fetchRunDetail` / `fetchRunDetailBff`) | `GET /api/runs/[id]` (`guardRead`) | `GET /api/v1/runs/{id}` |
+| `SuitesManager` (`fetchSuiteVersions` / `fetchSuiteCasesBff`) | `GET /api/suites/[slug]/versions` & `/cases` (`guardRead`) | `GET /api/v1/suites/{slug}/versions` & `/cases` |
+| `SuitesManager` Add Case / Import JSONL | `POST /api/suites/[slug]/cases` & `/import` | `POST /api/v1/suites/{slug}/cases` & `/import` (`409 VERSION_IN_USE` if a `RUNNING` run uses that version) |
+| `PolicyConfigurator` Load / Save (`saveGatePolicyBff`) | `GET` / `PUT /api/policies` (`guardRead` / `guardMutation`) | `GET` / `PUT /api/v1/policies` |
 
-### 3.1 Implemented Contract Invariants
+### 4.1 Implemented Contract Invariants
 1. **`types.ts` & `StatusPill.tsx`:** `RunVerdict` includes `"CANCELLED"` (`"PASS" | "FAIL" | "RUNNING" | "CANCELLED"`) with neutral muted styling so superseded force-push runs stay distinct from `"Failed"` regressions.
 2. **`types.ts`, `RunDiffInspector.tsx`, & `PolicyConfigurator.tsx`:** `CaseComparison.baseline: SideResult | null` and `baselineRun: EvalRun | null` are nullable to render a calm bootstrap empty state (`"No prior passing main run yet"`) on a project's first run.
 3. **`RunsExplorer.tsx`:** Consumes API-embedded `outcomeTrack` and `topRegressions` on each run item directly.

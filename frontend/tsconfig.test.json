@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "target": "ES2020",
+    "noEmit": false,
+    "outDir": ".test-dist",
+    "rootDir": "src",
+    "incremental": false,
+    "isolatedModules": false,
+    "declaration": false,
+    "sourceMap": false
+  },
+  "include": [
+    "src/lib/diff.ts",
+    "src/lib/path-safety.ts",
+    "src/lib/bff/**/*.ts",
+    "src/lib/__tests__/**/*.ts"
+  ],
+  "exclude": ["node_modules", ".next", ".test-dist"]
+}

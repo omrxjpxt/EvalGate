@@ -2,7 +2,7 @@
 
 **Stack (locked per [AGENTS.md](./AGENTS.md)):**  
 - **Frontend:** Next.js 15 (App Router, TypeScript, Tailwind CSS) in `/frontend`  
-- **Backend API & Worker:** FastAPI (Python 3.12+, Pydantic v2, async SQLAlchemy 2.0, Alembic — 4 migrations through `20261220_0004`) + ARQ worker in `/backend`  
+- **Backend API & Worker:** FastAPI (Python 3.12+, Pydantic v2, async SQLAlchemy 2.0, Alembic — 5 migrations through `20261229_0005`) + ARQ worker in `/backend`  
 - **Persistence & Queue:** PostgreSQL 16 + Redis 7  
 - **Model Providers:** Google Gemini API (`gemini-3.5-flash-lite`, `gemini-helium`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus custom IDs), OpenAI-Compatible API, Deterministic Mock Provider (`MOCK`), SSRF-guarded HTTP Endpoint Mode  
 - **Orchestration:** Docker Compose (root `.env` loaded automatically by backend services)
@@ -83,7 +83,7 @@ sequenceDiagram
 - **Live Run Progress (`SSE` Passthrough + Polling):**
   - Primary dashboard polls `GET /api/v1/runs` or `GET /api/v1/runs/{id}`.
   - Real-time updates stream via `GET /api/v1/runs/{id}/stream`, proxied through Next.js App Router Route Handler (`/app/api/runs/[id]/stream/route.ts`) using `export const runtime = "nodejs"; export const dynamic = "force-dynamic";` and direct `return new Response(upstream.body, ...)` passthrough with `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`. Upstream fetches forward `request.signal` via `AbortController` so closing a browser tab immediately closes FastAPI/Redis listeners. Backend emits `: keepalive\n\n` every `15s`.
-  - Next.js BFF mutating routes (`POST /api/runs`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) enforce `Sec-Fetch-Site` and SameSite `Origin`/`Referer` validation, HTTP-only operator session cookie verification (`EVALGATE_DASHBOARD_SECRET`, with explicit non-prod `EVALGATE_ALLOW_DEMO_MUTATIONS=true` opt-in; defaults `false` in `.env.example` / `frontend/.env.example`), streaming body caps (`413`), and atomic Redis ZSET sliding-window per-IP rate limiting before forwarding `EVALGATE_API_KEY` server-side.
+- **Next.js BFF & Auth:** Server-side `guardRead()` enforces signed HTTP-only `evalgate_session` cookies on every `GET /api/*` route and SSR fetch in production (`/login`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/session`). Mutating routes (`POST /api/runs`, `POST /api/projects`, `POST /api/projects/active`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`) enforce `Sec-Fetch-Site` and SameSite `Origin`/`Referer` validation, operator session auth (with non-prod `EVALGATE_ALLOW_DEMO_MUTATIONS=true` opt-in; defaults `false`), streaming body caps (`413`), `redirect: "manual"` upstream fetches, and atomic Redis ZSET sliding-window per-IP rate limiting (honoring proxy IPs only when `EVALGATE_TRUST_PROXY=true`) before forwarding `EVALGATE_API_KEY` server-side.
 
 ### 3.2 Redis + ARQ Async Worker (`app/worker`)
 - **Job Dispatch:** `run_evaluation(ctx, run_id: str)` dequeued from Redis (`queue_name = "evalgate"`).
@@ -103,7 +103,7 @@ sequenceDiagram
 ### 3.3 Provider Layer (`app/providers`)
 All providers implement a unified async protocol returning `ProviderResult(output, latency_ms, prompt_tokens, completion_tokens, cost_usd, retrieved_chunks)`:
 1. **`GeminiProvider` (`gemini`):** Calls Google Gemini REST API (`gemini-3.5-flash-lite` default, `gemini-helium`, `gemini-3.8-flash`, `gemini-4-hydrogen`, plus any `_SAFE_GEMINI_MODEL_RE` custom ID such as `gemini-4-neon` or `gemini-4-carbon`). Skips internal `thought: true` parts (`extract_gemini_text`), counts `candidatesTokenCount + thoughtsTokenCount` (`extract_gemini_usage`), computes USD estimates from `GEMINI_PRICING_PER_1M`, parses `429` `Retry-After` headers (capped at `30.0s`), and reads `GEMINI_API_KEY` from root `.env`.
-2. **`OpenAICompatibleProvider` (`openai-compatible`):** SSRF-pinned `/v1/chat/completions` client supporting OpenAI, Groq, OpenRouter, Ollama, and vLLM gateways (`OPENAI_COMPATIBLE_BASE_URL` / `OPENAI_API_KEY`; loopback permitted only in non-production with `EVALGATE_ALLOW_LOCAL_TARGETS=true`).
+2. **`OpenAICompatibleProvider` (`openai-compatible`):** SSRF-pinned `/v1/chat/completions` client supporting OpenAI, Groq, OpenRouter, Ollama, and vLLM gateways (`OPENAI_COMPATIBLE_BASE_URL` / `OPENAI_API_KEY` strictly origin-bound to `effective_openai_base_url`; loopback permitted only in non-production with `EVALGATE_ALLOW_LOCAL_TARGETS=true`).
 3. **`MockDeterministicProvider` (`mock-deterministic`):** Zero-network provider seeded by `(case_key, branch, commit_sha, model, chunking)` for deterministic offline testing and demos. Tagged with `MOCK` across dashboard views and PR Gate summaries.
 4. **`HttpEndpointProvider` (`http-endpoint`):** Sends `{caseId, question, contextHint, chunking, contractType}` to an external staging/preview URL after passing [SECURITY.md](./SECURITY.md) SSRF resolution pinning.
 
@@ -128,7 +128,7 @@ Each test case passes sequentially through up to three graders before producing 
    - **Per-Case Verdict:** A case fails (`verdict = "FAIL"`) if `strictJsonSchema` fails (`not schema_valid`), `requireGroundedCitations` fails, or `judge_score < 3.0` (or explicit critical contract failure).
 
 #### Baseline Pairing & Diff Status Classification
-- **Baseline Selection:** Selects the most recent `eval_runs` row in the same project where `branch == policy.protected_branch` (default `main`) and `verdict == "PASS"`, preferring matching `dataset_version_id` first and falling back to the latest `PASS` run on `protected_branch` (so a broken/failing `main` build never becomes the regression baseline). If zero passing `main` runs exist yet (brand-new project bootstrap), `baseline_run_id = NULL`, all metric deltas remain `null`, and `CaseComparison.baseline` / `/policies` `baselineRun` serialize cleanly as `null` for UI bootstrap empty states.
+- **Baseline Selection:** Selects the most recent `eval_runs` row in the same project where `branch == policy.protected_branch` (default `main`), `verdict == "PASS"`, and **`dataset_version_id == run.dataset_version_id`**, excluding `mock-deterministic` runs whenever the candidate uses a non-mock provider. If zero matching passing `main` runs exist yet (brand-new project bootstrap or new dataset version), `baseline_run_id = NULL`, all metric deltas remain `null`, and `CaseComparison.baseline` / `/policies` `baselineRun` serialize cleanly as `null` for UI bootstrap empty states.
 - **Per-Case `diffStatus` (`CaseDiffStatus`):**
   - Baseline `PASS` + Candidate `FAIL` -> **`"REGRESSED"`**
   - Baseline `FAIL` + Candidate `PASS` -> **`"IMPROVED"`**
@@ -157,7 +157,8 @@ Given `eval_results` for a run and the project's `gate_policies` row:
   - Triggers on `pull_request` (`opened`, `synchronize`, `reopened`) and `push` to `main`.
   - Runs the zero-dependency Python stdlib gate script `.github/scripts/evalgate_gate.py`, which calls `POST /api/v1/runs`, polls `GET /api/v1/runs/{id}` until terminal verdict (`PASS`, `FAIL`, or `CANCELLED`), writes `$GITHUB_STEP_SUMMARY`, and fails the workflow when `verdict == "FAIL"`.
 - **Per-PR Serialization & Stale Head Guard:**
-  - Before writing to GitHub, the worker acquires a short Redis lock `gh:pr_lock:{project_id}:{pr_number}` (`TTL = 15s`) so rapid force-pushes never race duplicate comment creates.
+  - Before writing to GitHub, the worker acquires an owner-tokenized Redis lock `gh:pr_lock:{project_id}:{pr_number}` (`TTL = 15s`, released atomically via Lua compare-and-delete); lock contention aborts cleanly without mutating GitHub unlocked.
+  - Terminal `EvalRun` verdict/results commit **before** `sync_run_to_github()` runs in an isolated session, so GitHub outages record `github_sync_status="failed"` without ever rolling back finalized verdicts.
   - Inside the lock, verify this run is still the latest non-cancelled PR run (`ORDER BY created_at DESC LIMIT 1`); stale runs abort sync immediately and record `github_sync_status = "skipped_stale"`.
 - **Commit Status Check & Sticky PR Comment Upsert:**
   - **Commit Status Check:** Posts `POST /repos/{org}/{repo}/statuses/{commitSha}` (`state`: `pending` -> `success` | `failure`, `context`: `policy.statusCheckContext`, `target_url`: `{FRONTEND_BASE_URL}/runs/{run.id}`), compatible with both repository `GITHUB_TOKEN` (PAT/Actions) and GitHub App installation tokens.
@@ -173,21 +174,21 @@ Evalgate/
 ├── .github/
 │   ├── scripts/evalgate_gate.py    # Zero-dependency Python CI runner & step summary writer
 │   └── workflows/evalgate-pr-gate.yml
-├── docker-compose.yml              # 127.0.0.1-bound postgres:16 (5433) + redis:7 (6379) & optional app profile
-├── frontend/                       # Next.js 15 App Router (Design A) + BFF routes
+├── docker-compose.yml              # 127.0.0.1-bound postgres:16 (5433) + redis:7 (6379) & app profile (backend-migrate, api, worker)
+├── frontend/                       # Next.js 15 App Router (Design A) + BFF routes + node --test suite
 └── backend/
-    ├── Dockerfile                  # Multi-stage python:3.12-slim non-root (10001) image
+    ├── Dockerfile                  # Multi-stage python:3.12-slim non-root (10001) deterministic image
     ├── .dockerignore
     ├── pyproject.toml
-    ├── alembic/                    # PostgreSQL migrations
+    ├── alembic/                    # 5 PostgreSQL migrations through 20261229_0005
     ├── app/
     │   ├── core/                   # config, security, redaction, ssrf
     │   ├── db/                     # async engine, session, seed & seed_data
     │   ├── models/                 # SQLAlchemy 2.0 ORM models
-    │   ├── schemas/                # Pydantic v2 CamelModel DTOs matching types.ts
+    │   ├── schemas/                # Pydantic v2 CamelModel DTOs matching types.ts (extra="forbid" on inputs)
     │   ├── api/v1/                 # projects, providers, runs, suites, policies, health routers
     │   ├── providers/              # gemini, openai_compatible, mock_deterministic, http_endpoint
     │   ├── services/               # graders, diff_engine, runs_presenter, github_reporter
     │   └── worker/                 # ARQ WorkerSettings & run_evaluation / reap_stale_runs tasks
-    └── tests/                      # 12 pytest modules (58 tests): unit, integration, security, SSRF, telemetry, judge
+    └── tests/                      # 14 pytest modules (78 tests): unit, integration, security, SSRF, CLI, reliability, judge
 ```

@@ -368,19 +368,36 @@ on:
     types: [opened, synchronize, reopened]
   push:
     branches: [${branchName}]
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+concurrency:
+  group: evalgate-\${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   evalgate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        timeout-minutes: 3
         with:
           python-version: "3.12"
       - name: Run EvalGate suite
+        timeout-minutes: 12
         env:
           EVALGATE_API_URL: \${{ vars.EVALGATE_API_URL }}
           EVALGATE_API_KEY: \${{ secrets.EVALGATE_API_KEY }}
+          EVALGATE_PROJECT_SLUG: ${projectMeta.fullName}
           SUITE_NAME: ${safeSuiteName}
+          PROVIDER: \${{ vars.EVALGATE_PROVIDER || 'mock-deterministic' }}
+          MODEL: \${{ vars.EVALGATE_MODEL || 'mock-deterministic' }}
+          CONFIG_VARIANT: \${{ vars.EVALGATE_CONFIG_VARIANT || 'default' }}
         run: python3 .github/scripts/evalgate_gate.py`;
 
   const handleSave = async () => {

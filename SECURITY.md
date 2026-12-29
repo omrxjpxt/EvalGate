@@ -29,11 +29,14 @@
 
 - **Next.js BFF Secret Isolation (`frontend/src/lib/bff/config.ts`, `frontend/src/lib/api-server.ts`):**
   - Enforces `assertServerOnly()` at runtime so BFF helpers cannot execute in browser bundles. Browser clients never receive `EVALGATE_API_KEY`, `EVALGATE_DASHBOARD_SECRET`, provider keys, or `GITHUB_TOKEN`.
-  - Server fetches enforce `AbortSignal.timeout(15_000)`, `Cache-Control: no-store`, an explicit upstream `Content-Type` allowlist (`application/json`, `application/problem+json`, `text/plain`), and `redactSecrets()` across error/response bodies without leaking env var names.
-- **Next.js BFF Mutating Endpoint Protection (`POST /api/runs`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`):**
+  - Server fetches enforce `AbortSignal.timeout(15_000)`, `Cache-Control: no-store`, `redirect: "manual"` (rejecting upstream `3xx` responses with `502 UPSTREAM_ERROR`), an explicit upstream `Content-Type` allowlist (`application/json`, `application/problem+json`, `text/plain`), and `redactSecrets()` across error/response bodies without leaking env var names.
+- **Operator Auth & Read Protection (`guardRead`, `/api/auth/*`, `/login`):**
+  - `POST /api/auth/login` verifies passphrases via constant-time SHA-256 + `crypto.timingSafeEqual` against `EVALGATE_DASHBOARD_SECRET`, enforces CSRF + Redis rate limiting (`10 req / 60s`), and mints HTTP-only `evalgate_session` (`SameSite=Lax`, `Secure` in prod/HTTPS). `POST /api/auth/logout` clears it; `GET /api/auth/session` reports session status.
+  - `guardRead()` protects every `GET /api/*` route (`projects`, `providers/status`, `runs`, `runs/[id]`, `runs/[id]/stream`, `suites/[slug]/cases`, `suites/[slug]/versions`, `policies`) and SSR fetches: always required (`401` / redirect to `/login`) when `NODE_ENV === "production"`, and optional during local dev when `EVALGATE_DASHBOARD_SECRET` is unset or `EVALGATE_ALLOW_DEMO_MUTATIONS=true`.
+- **Next.js BFF Mutating Endpoint Protection (`POST /api/runs`, `POST /api/projects`, `POST /api/projects/active`, `POST /api/suites/[slug]/cases`, `POST /api/suites/[slug]/import`, `PUT /api/policies`):**
   1. **Origin / CSRF Validation (`frontend/src/lib/bff/guards.ts`):** Rejects `Sec-Fetch-Site: cross-site` and requires `Origin` or `Referer` to strictly match `FRONTEND_BASE_URL` (`403 FORBIDDEN`; empty/invalid `Origin` headers fail closed without `Referer` fallback).
   2. **Operator Session Cookie:** Validates an HMAC-SHA256 HTTP-only `SameSite=Lax` cookie (`evalgate_session`, `Secure` when `NODE_ENV === "production"` or HTTPS) using `crypto.timingSafeEqual`, requiring a non-empty, non-placeholder `EVALGATE_DASHBOARD_SECRET` and valid `sub`/`exp` claims. `EVALGATE_ALLOW_DEMO_MUTATIONS` defaults to `false` in `.env.example` and `frontend/.env.example` and is ignored whenever `NODE_ENV === "production"`.
-  3. **Sliding-Window Per-IP Rate Limiting (`frontend/src/lib/bff/redis-rate-limit.ts`):** Uses an atomic Redis ZSET + Lua script keyed by `net.isIP()`-validated client IP (`x-real-ip` or rightmost `x-forwarded-for` entry): `10 req / 60s` on `POST /api/runs` and `30 req / 60s` on suite/policy writes. Fails closed (`503 DEPENDENCY_UNAVAILABLE`) if Redis is unavailable in production, with a bounded in-memory fallback for non-production local dev.
+  3. **Sliding-Window Per-IP Rate Limiting (`frontend/src/lib/bff/redis-rate-limit.ts`):** Uses an atomic Redis ZSET + Lua script keyed by `net.isIP()`-validated client IP (`extractClientIp` ignores `x-forwarded-for` / `x-real-ip` unless `EVALGATE_TRUST_PROXY=true`, preferring the rightmost valid `x-forwarded-for` hop): `10 req / 60s` on `POST /api/runs` and `POST /api/auth/login`, and `30 req / 60s` on suite/policy/project writes. Fails closed (`503 DEPENDENCY_UNAVAILABLE`) if Redis is unavailable in production, with a bounded in-memory fallback for non-production local dev.
   4. **Streaming Payload Caps (`readBoundedRequestBody`):** Mutating BFF routes cap request bodies prior to buffering (`64 KiB` on `/api/runs` & `/api/policies`, `128 KiB` on `/api/suites/[slug]/cases`, `1 MiB` on `/api/suites/[slug]/import`), returning `413 PAYLOAD_TOO_LARGE`.
 - **Path Traversal, Input Bounds & SSE Teardown:**
   - Dynamic `[id]` and `[slug]` parameters pass `isValidResourceId()` (`frontend/src/lib/path-safety.ts`) and `resolveSafeUpstreamUrl()` (rejecting `.`, `..`, `%2e%2e`, backslashes, and control chars with `400 BAD_REQUEST` or `notFound()`).
@@ -47,13 +50,14 @@
 ## 3. CORS & HTTP Security Headers
 
 - **Strict CORS Policy (`FastAPI CORSMiddleware` + `backend/app/core/config.py`):**
-  - `allow_origins`: Explicit allowlist loaded from `CORS_ALLOW_ORIGINS` (`["http://localhost:3000"]` locally); Pydantic validator explicitly rejects `"*"` wildcards (`allow_credentials=False`).
+  - `allow_origins`: Explicit allowlist loaded from `CORS_ALLOW_ORIGINS` (`["http://localhost:3000"]` locally); Pydantic validator rejects `"*"` wildcards and rejects localhost origins when `ENVIRONMENT=production` (`allow_credentials=False`).
   - `allow_methods`: `["GET", "POST", "PUT", "DELETE", "OPTIONS"]`
-  - `allow_headers`: `["Authorization", "Content-Type", "X-API-Key", "X-Request-Id"]`
+  - `allow_headers`: `["Authorization", "Content-Type", "X-API-Key", "X-Request-Id", "X-EvalGate-Project"]`
   - `expose_headers`: `["X-Request-Id"]`
-- **API & UI Security Headers:**
-  - FastAPI middleware (`backend/app/main.py`) validates/sanitizes `X-Request-Id` (`^[A-Za-z0-9._-]{1,64}$`) and emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
-  - Next.js (`frontend/next.config.ts`) disables `X-Powered-By` (`poweredByHeader: false`) and sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()` on `/:path*`.
+- **API & UI Security Headers + Disabled Prod OpenAPI:**
+  - FastAPI disables `/docs`, `/redoc`, and `/openapi.json` whenever `ENVIRONMENT=production`.
+  - FastAPI middleware (`backend/app/main.py`) validates/sanitizes `X-Request-Id` (`^[A-Za-z0-9._-]{1,64}$`) and emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy`, and conditional `Strict-Transport-Security: max-age=31536000; includeSubDomains` in production.
+  - Next.js (`frontend/next.config.ts`) disables `X-Powered-By` (`poweredByHeader: false`) and sets `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and conditional production HSTS on `/:path*`.
 
 ---
 
@@ -65,7 +69,10 @@
 | `REDIS_URL` | `SecretStr` | Loaded via Pydantic `BaseSettings`; credentials redacted in logs and error payloads. |
 | `EVALGATE_API_KEY` | `SecretStr` | Used by CI runners (`${{ secrets.EVALGATE_API_KEY }}`) and Next.js server BFF only. |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | `SecretStr` | Loaded from root `.env`; passed strictly in outbound LLM provider headers inside worker memory. Never echoed by `/api/v1/providers/status`. |
-| `EVALGATE_JUDGE_MODEL` | `str = "gemini-3.5-flash-lite"` | Model ID validated by `_SAFE_GEMINI_MODEL_RE` for Stage 2 rubric grading. |
+| `EVALGATE_JUDGE_MODEL` | `str = "gemini-3.5-flash-lite"` | Model ID validated by `_SAFE_GEMINI_MODEL_RE` for Stage 3 rubric grading. |
+| `OPENAI_API_KEY` / `OPENAI_COMPATIBLE_API_KEY` | `SecretStr` | Origin-bound: `OpenAICompatibleProvider` attaches `Authorization: Bearer` **only** when the normalized target origin strictly matches `effective_openai_base_url`. Never forwarded to custom caller-supplied origins. |
+| `EVALGATE_TRUST_PROXY` | `bool = false` | Controls whether BFF `extractClientIp()` trusts `x-forwarded-for` / `x-real-ip` for rate limiting. |
+| `EVALGATE_PROJECT_SLUG` | `str` | Optional strict `owner/repo` header selector propagated as `X-EvalGate-Project` by the BFF and `.github/scripts/evalgate_gate.py`. |
 | `GITHUB_TOKEN` | `SecretStr` | Scoped strictly to `pull_requests: write` and `statuses: write`. When unset locally, GitHub sync cleanly executes in `dry_run` mode. |
 | `EVALGATE_DASHBOARD_SECRET` | `SecretStr` | Signs HTTP-only operator session cookies (`openssl rand -hex 32`); defaults empty (fail-closed) in `.env.example` and `frontend/.env.example`. |
 | `EVALGATE_ALLOW_DEMO_MUTATIONS` | `bool = false` | Defaults to `false` in `.env.example` and `frontend/.env.example`. Set `true` only for local unauthenticated dev UI writes; always ignored when `NODE_ENV=production`. |
@@ -99,8 +106,8 @@ When an evaluation supplies a `targetUrl` (validated on `POST /api/v1/runs` rega
    - `connect=5.0s`, `read=25.0s` timeouts, `1 MiB` (`1_048_576` bytes) max response cap, and `8 KiB` bounded error body reading (`_read_error_excerpt`).
 
 ### 5.2 GitHub Actions PR Gate Hardening (`.github/workflows/evalgate-pr-gate.yml`, `.github/scripts/evalgate_gate.py`)
-- **Minimal Permissions & Expression Safety:** Workflow restricts `permissions` to `contents: read`, `pull-requests: write`, `statuses: write`; sets `persist-credentials: false` on `actions/checkout@v4`; enforces step/job `timeout-minutes`; and passes all GitHub context values exclusively through `env:` (zero `${{ ... }}` interpolation inside `run:`).
-- **Hardened Python Stdlib Runner:** Uses an explicit `urllib.request.OpenerDirector` (`HTTPHandler`, TLS-verified `HTTPSHandler`, `_NoRedirectHandler` blocking 3xx, no `FileHandler`), enforces URL & SSRF IP/DNS checks on `EVALGATE_API_URL`, `FRONTEND_BASE_URL` (requiring `https` public hosts unless local `EVALGATE_CLI_ALLOW_LOCALHOST=true`, which is forcibly ignored when `GITHUB_ACTIONS=true`), and public-HTTPS `TARGET_URL`, validates `run_id` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` + `quote(..., safe="")`), caps responses at `1 MiB` and `$GITHUB_STEP_SUMMARY` at `900_000` bytes, redacts secrets in logs, and sanitizes PR strings.
+- **Minimal Permissions & SHA-Pinned Actions:** Workflows restrict `permissions` to minimal scopes (`contents: read` for CI; `contents: read`, `pull-requests: write`, `statuses: write` for PR Gate); pin `actions/checkout`, `actions/setup-python`, and `actions/setup-node` to full 40-char Node 24 commit SHAs (`v6.1.0`, `v6.3.0`, `v6.5.0`); set `persist-credentials: false`; enforce step/job `timeout-minutes`; and pass all GitHub context values exclusively through `env:` (zero `${{ ... }}` interpolation inside `run:`).
+- **Hardened Python Stdlib Runner:** Uses an explicit `urllib.request.OpenerDirector` (`HTTPHandler`, TLS-verified `HTTPSHandler`, `_NoRedirectHandler` blocking 3xx, no `FileHandler`), fails closed on DNS `OSError`, enforces URL & SSRF IP/DNS checks on `EVALGATE_API_URL`, `FRONTEND_BASE_URL` (requiring `https` public hosts unless local `EVALGATE_CLI_ALLOW_LOCALHOST=true`, which is forcibly ignored when `GITHUB_ACTIONS=true`), and public-HTTPS `TARGET_URL` (`ALLOW_INSECURE_TARGET_HTTP` forced `false` when `GITHUB_ACTIONS=true`), validates optional `EVALGATE_PROJECT_SLUG` (`owner/repo`) and `run_id` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` + `quote(..., safe="")`), caps responses at `1 MiB` and `$GITHUB_STEP_SUMMARY` at `900_000` bytes, redacts secrets in logs, and sanitizes PR strings.
 
 ---
 
@@ -110,12 +117,14 @@ When an evaluation supplies a `targetUrl` (validated on `POST /api/v1/runs` rega
 - **Pre-Persistence Error Bounding (`sanitize_provider_error()`):** Runs `redact_secrets()` *before* collapsing whitespace and slicing to `MAX_PROVIDER_ERROR_LENGTH = 512`, preventing secrets straddling the truncation boundary from leaking partial prefixes into `eval_results.provider_error`.
 - **ReDoS Prevention (`backend/app/services/graders.py`):** Uses an O(n) `_extract_markdown_fence()` parser instead of backtracking regexes for markdown fence validation.
 
-### Redacted Patterns (replaced with `[REDACTED]`)
-- `Authorization:\s*Bearer\s+[A-Za-z0-9._\-]+` and standalone `Bearer\s+[A-Za-z0-9._\-]{12,}`
-- `x-goog-api-key:\s*\S+`
+### Redacted Patterns (unified across Python backend, Next.js BFF, and PR Gate CLI — replaced with `[REDACTED]`)
+- `Authorization:\s*Bearer\s+[A-Za-z0-9._\-]+` and standalone `Bearer\s+[A-Za-z0-9._\-]{12,}` (case-insensitive)
+- `Authorization:\s*Basic\s+[A-Za-z0-9+/=._\-]+` and standalone `Basic\s+[A-Za-z0-9+/=]{16,}` (case-insensitive)
+- `x-api-key` and `x-goog-api-key` headers/key-value pairs (case-insensitive)
+- Query parameters: `?key=`, `?api_key=`, `?apiKey=`, `?token=`, `&access_token=`
 - Google / Gemini API keys: `AIza[0-9A-Za-z_\-]{20,}`
 - OpenAI / provider keys: `sk-[A-Za-z0-9_\-]{20,}`
 - GitHub tokens: `(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`
 - EvalGate API keys: `eg_live_[A-Za-z0-9_\-]+`
 - PEM Private Key blocks/headers: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----...`
-- Database & Redis connection credentials (including empty-username URLs like `redis://:pass@host`): `(?:postgres(?:ql)?(?:\+\w+)?|rediss?)://[^:\s/@]*:[^@\s/]+@`
+- Embedded URL credentials (`http(s)://`, `postgres(ql)(+asyncpg)://`, `redis(s)://`, including empty-username URLs like `redis://:pass@host`)

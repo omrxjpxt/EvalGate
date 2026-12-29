@@ -92,6 +92,7 @@ class DatasetVersion(Base):
 
 
 class TestCase(Base):
+    __test__ = False
     __tablename__ = "test_cases"
     __table_args__ = (
         UniqueConstraint("dataset_version_id", "case_key", name="uq_test_cases_version_key"),
