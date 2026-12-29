@@ -186,8 +186,9 @@ class OpenAICompatibleProvider:
                     ),
                 )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            detail = redact_secrets(str(exc).strip()) or type(exc).__name__
             raise RetryableProviderError(
-                f"OpenAI-compatible transport error: {redact_secrets(str(exc))}"
+                f"OpenAI-compatible transport error: {detail}"
             ) from exc
         finally:
             if owns_client:

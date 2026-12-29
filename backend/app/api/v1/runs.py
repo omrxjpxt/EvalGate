@@ -700,6 +700,10 @@ async def stream_run_progress(
     slug_or_id = run_id_or_slug(run)
     settings = get_settings()
 
+    # Commit and release the DB transaction (including any api_keys row lock and
+    # pooled connection) BEFORE returning the long-lived StreamingResponse.
+    await db.commit()
+
     async def event_generator() -> AsyncIterator[str]:
         if initial_verdict in ("PASS", "FAIL"):
             yield _sse_frame(

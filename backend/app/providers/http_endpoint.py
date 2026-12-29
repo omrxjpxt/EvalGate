@@ -141,9 +141,8 @@ class HttpEndpointProvider:
                     error_msg=f"HTTP endpoint response exceeded {MAX_RESPONSE_BYTES} bytes cap.",
                 )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
-            raise RetryableProviderError(
-                f"HTTP endpoint transport error: {redact_secrets(str(exc))}"
-            ) from exc
+            detail = redact_secrets(str(exc).strip()) or type(exc).__name__
+            raise RetryableProviderError(f"HTTP endpoint transport error: {detail}") from exc
         finally:
             if owns_client:
                 await client.aclose()

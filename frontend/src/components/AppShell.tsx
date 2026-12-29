@@ -1476,6 +1476,8 @@ export function AppShell({
     <EvalProvider
       initialRuns={initialRuns}
       initialCounts={initialCounts}
+      projectSlug={projectMeta.fullName}
+      defaultBranch={projectMeta.defaultBranch}
       suiteName={projectMeta.suiteName}
       suiteVersion={projectMeta.suiteVersion}
     >

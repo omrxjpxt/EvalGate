@@ -150,8 +150,9 @@ async def authenticate_api_key_context(
     if matched.project_id is not None and matched.project is None:
         raise AuthFailure(401, "UNAUTHORIZED", "API key is not bound to an active project.")
 
-    matched.last_used_at = now
-    await db.flush()
+    if matched.last_used_at is None or (now - matched.last_used_at).total_seconds() >= 60:
+        matched.last_used_at = now
+        await db.flush()
     return AuthContext(api_key=matched, bound_project=matched.project)
 
 

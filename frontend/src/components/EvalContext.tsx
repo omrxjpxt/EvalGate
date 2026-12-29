@@ -95,12 +95,16 @@ function applyProgressTick(
 export function EvalProvider({
   initialRuns = [],
   initialCounts = null,
+  projectSlug,
+  defaultBranch = "main",
   suiteName = "codebase-ai-core",
   suiteVersion = "v2.4",
   children,
 }: {
   initialRuns?: EvalRun[];
   initialCounts?: RunFilterCounts | null;
+  projectSlug?: string;
+  defaultBranch?: string;
   suiteName?: string;
   suiteVersion?: string;
   children: ReactNode;
@@ -111,6 +115,8 @@ export function EvalProvider({
   const [lastTriggeredRun, setLastTriggeredRun] = useState<EvalRun | null>(
     null
   );
+  const lastTriggeredRef = useRef<EvalRun | null>(null);
+  const activeProjectRef = useRef<string | undefined>(projectSlug);
   const streamsRef = useRef<Map<string, EventSource>>(new Map());
   const retryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
@@ -119,12 +125,58 @@ export function EvalProvider({
   const mountedRef = useRef(true);
 
   useEffect(() => {
-    setRuns(initialRuns);
-  }, [initialRuns]);
+    lastTriggeredRef.current = lastTriggeredRun;
+  }, [lastTriggeredRun]);
 
   useEffect(() => {
+    const projectChanged =
+      activeProjectRef.current !== undefined &&
+      projectSlug !== undefined &&
+      activeProjectRef.current !== projectSlug;
+    activeProjectRef.current = projectSlug;
+
+    if (projectChanged) {
+      streamsRef.current.forEach((es) => es.close());
+      streamsRef.current.clear();
+      retryTimersRef.current.forEach((t) => clearTimeout(t));
+      retryTimersRef.current.clear();
+      retryAttemptsRef.current.clear();
+      lastTriggeredRef.current = null;
+      setLastTriggeredRun(null);
+      setRuns(initialRuns);
+      setCounts(initialCounts);
+      return;
+    }
+
+    const active = lastTriggeredRef.current;
+    if (
+      active &&
+      active.verdict === "RUNNING" &&
+      !initialRuns.some((r) => r.id === active.id)
+    ) {
+      setRuns([active, ...initialRuns]);
+      setCounts(
+        initialCounts
+          ? {
+              ...initialCounts,
+              all: initialCounts.all + 1,
+              pr:
+                active.prNumber !== null
+                  ? initialCounts.pr + 1
+                  : initialCounts.pr,
+              main:
+                active.branch === defaultBranch
+                  ? initialCounts.main + 1
+                  : initialCounts.main,
+            }
+          : null
+      );
+      return;
+    }
+
+    setRuns(initialRuns);
     setCounts(initialCounts);
-  }, [initialCounts]);
+  }, [initialRuns, initialCounts, projectSlug, defaultBranch]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -318,10 +370,11 @@ export function EvalProvider({
             ? {
                 ...prev,
                 all: prev.all + 1,
-                main: branch === "main" ? prev.main + 1 : prev.main,
+                main: branch === defaultBranch ? prev.main + 1 : prev.main,
               }
             : null
         );
+        lastTriggeredRef.current = preparedRun;
         setLastTriggeredRun(preparedRun);
         subscribeToRunStream(preparedRun.id);
         return { ok: true, run: preparedRun };
@@ -347,10 +400,11 @@ export function EvalProvider({
         return { ok: false, error: message };
       }
     },
-    [subscribeToRunStream, suiteName, suiteVersion]
+    [defaultBranch, subscribeToRunStream, suiteName, suiteVersion]
   );
 
   const clearLastTriggered = useCallback(() => {
+    lastTriggeredRef.current = null;
     setLastTriggeredRun(null);
   }, []);
 

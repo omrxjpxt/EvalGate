@@ -496,3 +496,59 @@ async def test_request_dtos_reject_unknown_extra_fields(
         },
     )
     assert bad_case.status_code == 422
+
+
+async def test_sse_stream_releases_db_transaction_and_last_used_at_throttled(
+    db_session: AsyncSession,
+    seeded_api_key: str,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from sqlalchemy import select
+    from starlette.requests import Request
+
+    from app.api.v1.runs import stream_run_progress
+    from app.core.security import authenticate_api_key_context
+    from app.models.eval import EvalRun
+    from app.models.project import ApiKey, Project
+
+    # First auth stamps last_used_at; immediate second auth within 60s skips UPDATE/dirty flag.
+    ctx1 = await authenticate_api_key_context(
+        db_session, seeded_api_key, required_scope="runs:read"
+    )
+    first_ts = ctx1.api_key.last_used_at
+    assert first_ts is not None
+    await db_session.commit()
+
+    ctx2 = await authenticate_api_key_context(
+        db_session, seeded_api_key, required_scope="runs:read"
+    )
+    assert ctx2.api_key.last_used_at == first_ts
+    assert ctx2.api_key not in db_session.dirty
+
+    # Verify stream_run_progress commits/releases transaction before streaming starts.
+    project = (
+        await db_session.execute(select(Project).where(Project.slug == "acme/codebase-ai"))
+    ).scalar_one()
+    running = (
+        await db_session.execute(
+            select(EvalRun).where(EvalRun.project_id == project.id, EvalRun.slug == "run-canary-43")
+        )
+    ).scalar_one()
+    running.verdict = "RUNNING"
+    await db_session.flush()
+
+    mock_req = MagicMock(spec=Request)
+    resp = await stream_run_progress(
+        run_id="run-canary-43",
+        request=mock_req,
+        project=project,
+        db=db_session,
+    )
+    assert resp.status_code == 200
+    assert not db_session.in_transaction()
+
+    key_row = (
+        await db_session.execute(select(ApiKey).where(ApiKey.id == ctx1.api_key.id))
+    ).scalar_one()
+    assert key_row.last_used_at is not None
