@@ -10,7 +10,7 @@ Catch Draft 2020-12 JSON Schema breakage, ungrounded file citations, p95 latency
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 ![Redis + ARQ](https://img.shields.io/badge/Redis_%2B_ARQ-Async_Worker-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
-![Tests: 78 pytest + 9 frontend](https://img.shields.io/badge/tests-78_pytest_%2B_9_node-1f8a3b?style=flat-square)
+![Tests: 87 pytest + 10 frontend](https://img.shields.io/badge/tests-87_pytest_%2B_10_node-1f8a3b?style=flat-square)
 
 > **4 Dashboard Surfaces:** **Runs Explorer** (`/`) · **Side-by-Side Diff Inspector** (`/runs/[id]`) · **Versioned Golden Suites** (`/suites`) · **Gate Policy & Live PR Preview** (`/policies`)
 
@@ -19,8 +19,8 @@ Catch Draft 2020-12 JSON Schema breakage, ungrounded file citations, p95 latency
 ## Dashboard Preview
 
 ### Runs Explorer (`/`)
-![EvalGate Runs Explorer showing project switcher, provider and schema error badges, and selected run inspector](docs/screenshots/runs-explorer.png)  
-*Runs Explorer on the built-in `acme/codebase-ai` sandbox workspace showing the top-bar Project Switcher, pass/fail verdicts, `provider err` vs `schema err` telemetry, outcome barcode, and sticky run inspector.*
+![EvalGate Runs Explorer showing project switcher, pass/fail verdicts, schema error badges, and selected run inspector](docs/screenshots/runs-explorer.png)  
+*Runs Explorer on the built-in `acme/codebase-ai` sandbox workspace (10 seeded runs) showing the top-bar Project Switcher, pass/fail verdicts, `schema err` telemetry, outcome barcode, and sticky run inspector.*
 
 ### Live Gemini Side-by-Side Diff Inspector (`/runs/[id]`)
 ![EvalGate Diff Inspector showing a live zero-mock Gemini 3.5 Flash-Lite baseline vs candidate run with LLM Judge badges](docs/screenshots/diff-inspector-live-gemini.png)  
@@ -55,7 +55,8 @@ flowchart LR
 ## Core Capabilities
 
 - **Multi-Project Workspaces & Scoped Keys:**
-  - Switch projects from the top-bar **Project Switcher** across all 4 routes and viewports (`acme/codebase-ai` is clearly marked `Sandbox` inside the dropdown only).
+  - Switch projects from the top-bar **Project Switcher** across all 4 routes and viewports (`acme/codebase-ai` is clearly marked `Sandbox` inside the dropdown only). URL `?project=` parameters are validated by `frontend/src/middleware.ts` and propagated across SSR, client mutations, and PR comment links so every surface stays in sync.
+  - List projects efficiently via PostgreSQL `DISTINCT ON (project_id)` in `GET /api/v1/projects`.
   - Create new projects via **`+ New project`** (`POST /api/v1/projects`), which provisions an empty `v1.0` suite, default gate policy, and a one-time **project-scoped CI key** (`eg_live_...`, salted SHA-256 hash stored only).
   - Mint workspace-wide **operator keys** (`api_keys.project_id IS NULL`) via `python -m app.db.seed --issue-key`, or single-project CI keys bound to `acme/codebase-ai` via `--project-key`.
 - **4 Execution Providers (`GET /api/v1/providers/status`):**
@@ -187,12 +188,12 @@ python3 .github/scripts/evalgate_gate.py
 ## Verification Commands
 
 ```bash
-# Backend lint, strict typecheck (63 source files), migrations (5), and 78-test pytest suite
+# Backend lint, strict typecheck (64 source files), migrations (5), and 87-test pytest suite
 cd backend
 alembic upgrade head
 .venv/bin/ruff check . && .venv/bin/mypy app tests && .venv/bin/pytest -v
 
-# Frontend audit, unit tests (9), typecheck, ESLint, and Next.js 15 production build
+# Frontend audit, unit tests (10), typecheck, ESLint, and Next.js 15 production build
 cd ../frontend
 npm audit --omit=dev --audit-level=high && npm test && npm run typecheck && npm run lint && npm run build
 

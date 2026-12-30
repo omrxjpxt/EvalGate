@@ -198,7 +198,7 @@ class GeminiProvider:
         start = time.monotonic()
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=5.0),
+            timeout=httpx.Timeout(20.0, connect=5.0),
             follow_redirects=False,
         )
         try:

@@ -433,6 +433,9 @@ async def trigger_eval_run(
             provider_name = "gemini"
 
     target_url = payload.target_url.strip() if payload.target_url else None
+    # Release any active read transaction from require_project() before external DNS resolution.
+    if db.in_transaction():
+        await db.commit()
     if provider_name == "gemini":
         if not settings.gemini_api_key.get_secret_value().strip():
             raise APIError(
@@ -653,7 +656,19 @@ async def trigger_eval_run(
         finally:
             await pub_client.aclose()
 
-    await enqueue_run(str(new_run.id))
+    try:
+        await enqueue_run(str(new_run.id))
+    except Exception as exc:
+        err_detail = redact_secrets(str(exc).strip()) or type(exc).__name__
+        new_run.verdict = "FAIL"
+        new_run.completed_at = datetime.now(UTC)
+        new_run.rule_violations = [f"Queue dispatch failed: {err_detail}"]
+        await db.commit()
+        raise APIError(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "Queue dispatch failed: Redis unavailable.",
+        ) from exc
 
     baseline_id = run_id_or_slug(baseline_run) if baseline_run is not None else None
     return TriggerEvalRunResponse(run=run_to_dto(new_run, baseline_identifier=baseline_id))
@@ -741,6 +756,49 @@ async def stream_run_progress(
         pubsub = redis_client.pubsub()
         channel = run_events_channel(run_uuid)
         await pubsub.subscribe(channel)
+        # Re-check verdict after subscribing so terminal events emitted in the
+        # SELECT -> subscribe window are never dropped.
+        recheck_row = (
+            await db.execute(
+                select(
+                    EvalRun.verdict,
+                    EvalRun.pass_rate,
+                    EvalRun.evaluated_cases,
+                    EvalRun.total_cases,
+                    EvalRun.completed_at,
+                    EvalRun.superseded_by_run_id,
+                ).where(EvalRun.id == run_uuid)
+            )
+        ).one_or_none()
+        await db.commit()
+        if recheck_row is not None and recheck_row[0] in ("PASS", "FAIL"):
+            yield _sse_frame(
+                "completed",
+                {
+                    "id": slug_or_id,
+                    "verdict": recheck_row[0],
+                    "passRate": float(recheck_row[1]),
+                    "completedAt": format_completed_at(
+                        recheck_row[0], recheck_row[2], recheck_row[3], recheck_row[4]
+                    ),
+                },
+            )
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+            await redis_client.aclose()
+            return
+        if recheck_row is not None and recheck_row[0] == "CANCELLED":
+            yield _sse_frame(
+                "cancelled",
+                {
+                    "verdict": "CANCELLED",
+                    "supersededByRunId": str(recheck_row[5]) if recheck_row[5] else None,
+                },
+            )
+            await pubsub.unsubscribe(channel)
+            await pubsub.aclose()
+            await redis_client.aclose()
+            return
         last_emit = asyncio.get_running_loop().time()
 
         try:

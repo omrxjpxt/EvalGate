@@ -99,17 +99,23 @@ async def _build_project_summaries(
     )
     run_counts: dict[uuid.UUID, int] = {row[0]: int(row[1]) for row in count_rows.all()}
 
-    # Latest PASS baseline SHA per project on its default branch.
+    # Latest PASS baseline SHA per project on default branch (1 row each via DISTINCT ON).
     pass_rows = await db.execute(
-        select(EvalRun.project_id, EvalRun.branch, EvalRun.commit_sha)
-        .where(EvalRun.project_id.in_(project_ids), EvalRun.verdict == "PASS")
-        .order_by(EvalRun.completed_at.desc().nulls_last(), EvalRun.created_at.desc())
+        select(EvalRun.project_id, EvalRun.commit_sha)
+        .join(Project, Project.id == EvalRun.project_id)
+        .where(
+            EvalRun.project_id.in_(project_ids),
+            EvalRun.verdict == "PASS",
+            EvalRun.branch == Project.default_branch,
+        )
+        .distinct(EvalRun.project_id)
+        .order_by(
+            EvalRun.project_id.asc(),
+            EvalRun.completed_at.desc().nulls_last(),
+            EvalRun.created_at.desc(),
+        )
     )
-    default_branch_by_pid = {p.id: p.default_branch for p in projects}
-    baseline_by_pid: dict[uuid.UUID, str] = {}
-    for pid, branch, sha in pass_rows.all():
-        if pid not in baseline_by_pid and branch == default_branch_by_pid.get(pid):
-            baseline_by_pid[pid] = sha
+    baseline_by_pid: dict[uuid.UUID, str] = {row[0]: row[1] for row in pass_rows.all()}
 
     summaries: list[ProjectSummaryDTO] = []
     for p in projects:

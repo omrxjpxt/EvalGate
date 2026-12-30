@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   ACTIVE_PROJECT_COOKIE,
@@ -67,6 +67,13 @@ export async function requireServerPageAuth(): Promise<OperatorSessionStatus> {
 export const getActiveServerProjectSlug = cache(
   async (queryProject?: string | null): Promise<string> => {
     let cookieVal: string | null = null;
+    let urlHeaderVal: string | null = null;
+    try {
+      const hdrs = await headers();
+      urlHeaderVal = hdrs.get("x-evalgate-url-project")?.trim() || null;
+    } catch {
+      // Allow build-time rendering outside request context.
+    }
     try {
       const store = await cookies();
       cookieVal = store.get(ACTIVE_PROJECT_COOKIE)?.value ?? null;
@@ -74,7 +81,7 @@ export const getActiveServerProjectSlug = cache(
       // Allow build-time rendering outside request context.
     }
     return resolveActiveProjectSlug({
-      queryProject,
+      queryProject: queryProject ?? urlHeaderVal,
       cookieValue: cookieVal,
     });
   }

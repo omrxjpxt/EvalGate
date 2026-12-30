@@ -9,7 +9,7 @@ import {
   LivePulseDot,
   SPRING_SNAPPY,
 } from "@/lib/motion";
-import { fetchRunDetailBff } from "@/lib/api-client";
+import { fetchRunDetailBff, withActiveProjectQuery } from "@/lib/api-client";
 import { isValidResourceId } from "@/lib/path-safety";
 import type {
   CaseComparison,
@@ -140,13 +140,34 @@ export function RunDiffInspector({
 
     let activeEs: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let detailTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastDetailFetchAt = 0;
     let cancelled = false;
     let attempts = 0;
+
+    const scheduleDetailRefresh = () => {
+      if (cancelled || detailTimer) return;
+      const elapsed = Date.now() - lastDetailFetchAt;
+      const waitMs = elapsed >= 1000 ? 80 : 1000 - elapsed;
+      detailTimer = setTimeout(() => {
+        detailTimer = null;
+        if (cancelled) return;
+        lastDetailFetchAt = Date.now();
+        void fetchRunDetailBff(initialRun.id)
+          .then((detail) => {
+            if (cancelled) return;
+            setRun(detail.run);
+            setOutcomeTrack(detail.outcomeTrack);
+            setComparisons(detail.comparisons);
+          })
+          .catch(() => {});
+      }, waitMs);
+    };
 
     const connect = () => {
       if (cancelled) return;
       const es = new EventSource(
-        `/api/runs/${encodeURIComponent(initialRun.id)}/stream`
+        withActiveProjectQuery(`/api/runs/${encodeURIComponent(initialRun.id)}/stream`)
       );
       activeEs = es;
 
@@ -182,6 +203,9 @@ export function RunDiffInspector({
               data.latestTick
             )
           );
+          if (data.latestTick) {
+            scheduleDetailRefresh();
+          }
         } catch {
           // Ignore malformed event.
         }
@@ -193,8 +217,13 @@ export function RunDiffInspector({
           clearTimeout(retryTimer);
           retryTimer = null;
         }
+        if (detailTimer) {
+          clearTimeout(detailTimer);
+          detailTimer = null;
+        }
         void fetchRunDetailBff(initialRun.id)
           .then((detail) => {
+            if (cancelled) return;
             setRun(detail.run);
             setOutcomeTrack(detail.outcomeTrack);
             setComparisons(detail.comparisons);
@@ -221,6 +250,7 @@ export function RunDiffInspector({
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
+      if (detailTimer) clearTimeout(detailTimer);
       activeEs?.close();
     };
   }, [initialRun.id, initialRun.totalCases, router, run.verdict]);

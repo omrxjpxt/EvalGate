@@ -165,9 +165,16 @@ export function RunsExplorer({
 }) {
   const router = useRouter();
   const evalCtx = useEvalContext();
+  const ctxMatchesProject =
+    !projectSlug || !evalCtx?.projectSlug || evalCtx.projectSlug === projectSlug;
   const runs = useMemo(
-    () => (evalCtx?.runs ? (evalCtx.runs.length > 0 ? evalCtx.runs : initialRuns) : initialRuns),
-    [evalCtx?.runs, initialRuns]
+    () =>
+      ctxMatchesProject && evalCtx?.runs
+        ? evalCtx.runs.length > 0
+          ? evalCtx.runs
+          : initialRuns
+        : initialRuns,
+    [ctxMatchesProject, evalCtx?.runs, initialRuns]
   );
 
   const [tab, setTab] = useState<RunFilterTab>("all");
@@ -177,20 +184,26 @@ export function RunsExplorer({
   );
 
   const lastTriggeredIdRef = useRef<string | null>(null);
+  const activeBannerRun = ctxMatchesProject
+    ? (evalCtx?.lastTriggeredRun ?? null)
+    : null;
   useEffect(() => {
-    const triggered = evalCtx?.lastTriggeredRun;
-    if (triggered && triggered.id !== lastTriggeredIdRef.current) {
-      lastTriggeredIdRef.current = triggered.id;
+    if (activeBannerRun && activeBannerRun.id !== lastTriggeredIdRef.current) {
+      lastTriggeredIdRef.current = activeBannerRun.id;
       setTab("all");
       setQuery("");
-      setSelectedRunId(triggered.id);
-    } else if (!triggered) {
+      setSelectedRunId(activeBannerRun.id);
+    } else if (!activeBannerRun) {
       lastTriggeredIdRef.current = null;
     }
-  }, [evalCtx?.lastTriggeredRun]);
+  }, [activeBannerRun]);
 
   const counts = useMemo<RunFilterCounts>(() => {
-    if (evalCtx?.counts && evalCtx.counts.all >= runs.length) {
+    if (
+      ctxMatchesProject &&
+      evalCtx?.counts &&
+      evalCtx.counts.all >= runs.length
+    ) {
       return evalCtx.counts;
     }
     if (initialCounts && initialCounts.all >= runs.length) {
@@ -202,7 +215,7 @@ export function RunsExplorer({
       main: runs.filter((r) => r.branch === defaultBranch).length,
       failed: runs.filter((r) => r.verdict === "FAIL").length,
     };
-  }, [evalCtx?.counts, initialCounts, runs, defaultBranch]);
+  }, [ctxMatchesProject, evalCtx?.counts, initialCounts, runs, defaultBranch]);
 
   const filteredRuns = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -262,7 +275,7 @@ export function RunsExplorer({
   );
 
   const liveProgressRatio = useMemo(() => {
-    const active = evalCtx?.lastTriggeredRun;
+    const active = activeBannerRun;
     if (!active || active.verdict !== "RUNNING") return 1;
     const track = active.outcomeTrack ?? [];
     if (track.length > 0 && active.totalCases > 0) {
@@ -276,7 +289,7 @@ export function RunsExplorer({
       if (total > 0) return Math.min(1, Math.max(0.05, done / total));
     }
     return 0.06;
-  }, [evalCtx?.lastTriggeredRun]);
+  }, [activeBannerRun]);
 
   return (
     <div className="wrap">
@@ -288,9 +301,9 @@ export function RunsExplorer({
 
       {/* Live Notification Banner (only after launching a run via Run eval modal) */}
       <AnimatePresence initial={false}>
-        {evalCtx?.lastTriggeredRun ? (
+        {activeBannerRun ? (
           <motion.div
-            key={evalCtx.lastTriggeredRun.id}
+            key={activeBannerRun.id}
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
@@ -299,34 +312,32 @@ export function RunsExplorer({
           >
             <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                {evalCtx.lastTriggeredRun.verdict === "RUNNING" ? (
+                {activeBannerRun.verdict === "RUNNING" ? (
                   <LivePulseDot tone="warn" />
                 ) : null}
                 <StatusPill
-                  status={evalCtx.lastTriggeredRun.verdict}
+                  status={activeBannerRun.verdict}
                   label={
-                    evalCtx.lastTriggeredRun.verdict === "RUNNING"
-                      ? evalCtx.lastTriggeredRun.completedAt.startsWith(
-                          "Running · "
-                        )
-                        ? `LIVE · ${evalCtx.lastTriggeredRun.completedAt.replace("Running · ", "")}`
+                    activeBannerRun.verdict === "RUNNING"
+                      ? activeBannerRun.completedAt.startsWith("Running · ")
+                        ? `LIVE · ${activeBannerRun.completedAt.replace("Running · ", "")}`
                         : "QUEUED"
                       : undefined
                   }
                 />
-                <b className="truncate">{evalCtx.lastTriggeredRun.title}</b>
-                <code>{evalCtx.lastTriggeredRun.branch}</code>
+                <b className="truncate">{activeBannerRun.title}</b>
+                <code>{activeBannerRun.branch}</code>
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 <Link
-                  href={buildRunHref(evalCtx.lastTriggeredRun.id)}
+                  href={buildRunHref(activeBannerRun.id)}
                   className="font-semibold hover:underline"
                 >
                   Live diff →
                 </Link>
                 <button
                   type="button"
-                  onClick={evalCtx.clearLastTriggered}
+                  onClick={evalCtx?.clearLastTriggered}
                   aria-label="Dismiss run notification"
                   className="x2"
                 >
@@ -334,7 +345,7 @@ export function RunsExplorer({
                 </button>
               </div>
             </div>
-            {evalCtx.lastTriggeredRun.verdict === "RUNNING" ? (
+            {activeBannerRun.verdict === "RUNNING" ? (
               <div className="h-[2.5px] w-full bg-[color-mix(in_srgb,var(--wn)_18%,transparent)] overflow-hidden">
                 <motion.div
                   className="h-full w-full bg-[var(--wn)]"

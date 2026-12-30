@@ -15,6 +15,7 @@
   "include": [
     "src/lib/diff.ts",
     "src/lib/path-safety.ts",
+    "src/lib/api-client.ts",
     "src/lib/bff/**/*.ts",
     "src/lib/__tests__/**/*.ts"
   ],

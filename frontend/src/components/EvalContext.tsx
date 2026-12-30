@@ -14,6 +14,7 @@ import {
   ApiClientError,
   createEvalRunBff,
   fetchRunsBff,
+  withActiveProjectQuery,
 } from "@/lib/api-client";
 import { isValidResourceId } from "@/lib/path-safety";
 import type {
@@ -36,6 +37,7 @@ type LaunchEvalResult =
   | { ok: false; error: string };
 
 interface EvalContextValue {
+  projectSlug?: string;
   runs: EvalRun[];
   counts: RunFilterCounts | null;
   lastTriggeredRun: EvalRun | null;
@@ -195,7 +197,7 @@ export function EvalProvider({
 
   const refreshRuns = useCallback(async () => {
     try {
-      const data = await fetchRunsBff({ limit: 50 });
+      const data = await fetchRunsBff({ limit: 50, projectSlug });
       setRuns(data.items);
       setCounts(data.counts);
       setLastTriggeredRun((prev) =>
@@ -204,7 +206,7 @@ export function EvalProvider({
     } catch {
       // Keep last known runs in state if transient refresh fails.
     }
-  }, []);
+  }, [projectSlug]);
 
   const subscribeToRunStream = useCallback(
     (runId: string) => {
@@ -219,7 +221,10 @@ export function EvalProvider({
       }
 
       const es = new EventSource(
-        `/api/runs/${encodeURIComponent(runId)}/stream`
+        withActiveProjectQuery(
+          `/api/runs/${encodeURIComponent(runId)}/stream`,
+          projectSlug
+        )
       );
       streamsRef.current.set(runId, es);
 
@@ -315,7 +320,7 @@ export function EvalProvider({
         }
       };
     },
-    [refreshRuns, router]
+    [projectSlug, refreshRuns, router]
   );
 
   // Subscribe on mount to any real SSR-loaded RUNNING runs (skip static demo canary).
@@ -337,20 +342,23 @@ export function EvalProvider({
     }: LaunchEvalParams): Promise<LaunchEvalResult> => {
       try {
         const cleanTarget = targetUrl?.trim() ? targetUrl.trim() : null;
-        const { run } = await createEvalRunBff({
-          branch,
-          commitSha: makeShortSha(),
-          prNumber: null,
-          label: branch === "main" ? "main-manual" : "manual",
-          title: `Manual eval sweep: ${model} + ${chunking}`,
-          author: "you",
-          suiteName,
-          suiteVersion,
-          provider,
-          model,
-          chunking,
-          targetUrl: cleanTarget,
-        });
+        const { run } = await createEvalRunBff(
+          {
+            branch,
+            commitSha: makeShortSha(),
+            prNumber: null,
+            label: branch === defaultBranch ? "main-manual" : "manual",
+            title: `Manual eval sweep: ${model} + ${chunking}`,
+            author: "you",
+            suiteName,
+            suiteVersion,
+            provider,
+            model,
+            chunking,
+            targetUrl: cleanTarget,
+          },
+          projectSlug
+        );
 
         const preparedRun: EvalRun = {
           ...run,
@@ -400,7 +408,7 @@ export function EvalProvider({
         return { ok: false, error: message };
       }
     },
-    [defaultBranch, subscribeToRunStream, suiteName, suiteVersion]
+    [defaultBranch, projectSlug, subscribeToRunStream, suiteName, suiteVersion]
   );
 
   const clearLastTriggered = useCallback(() => {
@@ -411,6 +419,7 @@ export function EvalProvider({
   return (
     <EvalContext.Provider
       value={{
+        projectSlug,
         runs,
         counts,
         lastTriggeredRun,

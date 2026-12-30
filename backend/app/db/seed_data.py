@@ -792,6 +792,7 @@ SEED_RUNS_DATA: list[dict[str, Any]] = [
         "evaluated_cases": 25,
         "passed_cases": 22,
         "regressed_count": 3,
+        "critical_regressed_count": 3,
         "improved_count": 1,
         "pass_rate": 88.0,
         "pass_rate_delta": -8.0,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from sqlalchemy import inspect as sa_inspect
@@ -197,8 +198,9 @@ def build_outcome_track(
 def _short_failure_reason(res: EvalResult) -> str:
     prov_err = extract_provider_error(res)
     if prov_err:
-        first_part = prov_err.split(".")[0].strip()
-        short = f"{first_part[:17]}…" if len(first_part) > 18 else first_part
+        # Split only on sentence boundary (". ") so IPs/versions like 127.0.0.1 or v1.0 stay intact.
+        first_part = re.split(r"\.\s+", prov_err, maxsplit=1)[0].strip().rstrip(".")
+        short = f"{first_part[:23]}…" if len(first_part) > 24 else first_part
         return f"Provider: {short}"
     if res.schema_errors:
         path = str(res.schema_errors[0].get("path", "$"))

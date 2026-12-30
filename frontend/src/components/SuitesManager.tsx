@@ -69,6 +69,10 @@ export function SuitesManager({
     [initialVersion]: initialCases,
   });
   const [loadingVersion, setLoadingVersion] = useState(false);
+  const [versionError, setVersionError] = useState<{
+    version: string;
+    message: string;
+  } | null>(null);
 
   const [categoryFilter, setCategoryFilter] = useState<
     "all" | TestCaseCategory
@@ -161,9 +165,12 @@ export function SuitesManager({
   });
 
   const handleSelectVersion = async (nextVersion: string) => {
-    setVersion(nextVersion);
     setFormError(null);
-    if (casesByVersion[nextVersion]) return;
+    setVersionError(null);
+    if (casesByVersion[nextVersion]) {
+      setVersion(nextVersion);
+      return;
+    }
 
     setLoadingVersion(true);
     try {
@@ -172,8 +179,15 @@ export function SuitesManager({
         ...prev,
         [nextVersion]: data.items,
       }));
-    } catch {
-      // Keep prior view state if transient version load fails.
+      setVersion(nextVersion);
+    } catch (err) {
+      setVersionError({
+        version: nextVersion,
+        message:
+          err instanceof ApiClientError
+            ? err.message
+            : `Failed to load suite version ${nextVersion}.`,
+      });
     } finally {
       setLoadingVersion(false);
     }
@@ -217,9 +231,46 @@ export function SuitesManager({
     const parsed: GoldenTestCase[] = [];
     const errors: string[] = [];
 
+    const allowedKeys = new Set([
+      "title",
+      "category",
+      "weight",
+      "version",
+      "question",
+      "contextHint",
+      "expectedFacts",
+      "contractType",
+      "jsonSchema",
+      "rubric",
+    ]);
+    const allowedCategories = new Set<TestCaseCategory>([
+      "citations",
+      "json-schema",
+      "security",
+      "rag-grounding",
+      "refactor",
+    ]);
+    const allowedContracts = new Set<ContractType>([
+      "JSON Schema",
+      "Grounded Prose",
+      "Code Patch",
+    ]);
+
     lines.forEach((item) => {
       try {
-        const obj = JSON.parse(item.raw) as Record<string, unknown>;
+        const parsedRaw: unknown = JSON.parse(item.raw);
+        if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+          errors.push(`Line ${item.lineNo}: expected a JSON object`);
+          return;
+        }
+        const obj = parsedRaw as Record<string, unknown>;
+        const unknownKeys = Object.keys(obj).filter((k) => !allowedKeys.has(k));
+        if (unknownKeys.length > 0) {
+          errors.push(
+            `Line ${item.lineNo}: unknown field(s): ${unknownKeys.join(", ")}`
+          );
+          return;
+        }
         const title = typeof obj.title === "string" ? obj.title.trim() : "";
         const question =
           typeof obj.question === "string" ? obj.question.trim() : "";
@@ -227,26 +278,58 @@ export function SuitesManager({
           errors.push(`Line ${item.lineNo}: requires "title" and "question"`);
           return;
         }
-        const rawCat = obj.category;
-        const category: TestCaseCategory =
-          rawCat === "citations" ||
-          rawCat === "json-schema" ||
-          rawCat === "security" ||
-          rawCat === "rag-grounding" ||
-          rawCat === "refactor"
-            ? rawCat
-            : "rag-grounding";
-        const weight = obj.weight === "Critical" ? "Critical" : "Standard";
-        const contractType: ContractType =
-          obj.contractType === "JSON Schema" ||
-          obj.contractType === "Code Patch"
-            ? obj.contractType
-            : "Grounded Prose";
-        const expectedFacts = Array.isArray(obj.expectedFacts)
-          ? obj.expectedFacts.filter(
-              (f): f is string => typeof f === "string" && f.trim().length > 0
-            )
-          : ["Grounded answer verified against repository files"];
+        let category: TestCaseCategory = "rag-grounding";
+        if (obj.category !== undefined) {
+          if (
+            typeof obj.category !== "string" ||
+            !allowedCategories.has(obj.category as TestCaseCategory)
+          ) {
+            errors.push(
+              `Line ${item.lineNo}: invalid category "${String(obj.category)}"`
+            );
+            return;
+          }
+          category = obj.category as TestCaseCategory;
+        }
+        let weight: "Critical" | "Standard" = "Standard";
+        if (obj.weight !== undefined) {
+          if (obj.weight !== "Critical" && obj.weight !== "Standard") {
+            errors.push(
+              `Line ${item.lineNo}: invalid weight "${String(obj.weight)}" (expected "Critical" or "Standard")`
+            );
+            return;
+          }
+          weight = obj.weight;
+        }
+        let contractType: ContractType = "Grounded Prose";
+        if (obj.contractType !== undefined) {
+          if (
+            typeof obj.contractType !== "string" ||
+            !allowedContracts.has(obj.contractType as ContractType)
+          ) {
+            errors.push(
+              `Line ${item.lineNo}: invalid contractType "${String(obj.contractType)}"`
+            );
+            return;
+          }
+          contractType = obj.contractType as ContractType;
+        }
+        let expectedFacts = ["Grounded answer verified against repository files"];
+        if (obj.expectedFacts !== undefined) {
+          if (
+            !Array.isArray(obj.expectedFacts) ||
+            obj.expectedFacts.some((f) => typeof f !== "string")
+          ) {
+            errors.push(
+              `Line ${item.lineNo}: expectedFacts must be an array of strings`
+            );
+            return;
+          }
+          const cleaned = obj.expectedFacts
+            .map((f) => f.trim())
+            .filter((f) => f.length > 0);
+          if (cleaned.length > 0) expectedFacts = cleaned;
+        }
 
         let resolvedSchema: string | null = null;
         if (contractType === "JSON Schema") {
@@ -521,6 +604,32 @@ export function SuitesManager({
           </button>
         </div>
       </div>
+
+      {versionError ? (
+        <div
+          role="alert"
+          className="mt-4 px-4 py-2.5 rounded-[12px] bg-[var(--badb)] text-[13px] font-medium text-[var(--bad)] flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>{versionError.message}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSelectVersion(versionError.version)}
+              className="btn-pill text-[12px] py-1 px-3"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setVersionError(null)}
+              aria-label="Dismiss version error"
+              className="x2"
+            >
+              <XIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Category Filter Strip */}
       <div className="mt-3">

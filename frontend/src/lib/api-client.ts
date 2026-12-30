@@ -1,4 +1,4 @@
-import { isValidResourceId } from "./path-safety";
+import { isValidProjectSlug, isValidResourceId } from "./path-safety";
 import type {
   ContractType,
   CreateEvalRunPayload,
@@ -75,26 +75,54 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   return parsed as T;
 }
 
+export function withActiveProjectQuery(
+  path: string,
+  explicitProject?: string
+): string {
+  let slug: string | null = null;
+  if (typeof window !== "undefined") {
+    const q = new URLSearchParams(window.location.search).get("project")?.trim();
+    if (q && isValidProjectSlug(q)) {
+      slug = q;
+    }
+  }
+  if (!slug && explicitProject && isValidProjectSlug(explicitProject)) {
+    slug = explicitProject;
+  }
+  if (!slug) return path;
+
+  const [base, existingQs = ""] = path.split("?", 2);
+  const qs = new URLSearchParams(existingQs);
+  qs.set("project", slug);
+  return `${base}?${qs.toString()}`;
+}
+
 export async function fetchRunsBff(params?: {
   filter?: "all" | "pr" | "main" | "failed";
   q?: string;
   limit?: number;
+  projectSlug?: string;
 }): Promise<RunListResponse> {
   const qs = new URLSearchParams();
   if (params?.filter) qs.set("filter", params.filter);
   if (params?.q) qs.set("q", params.q);
   if (params?.limit) qs.set("limit", String(params.limit));
   const query = qs.toString();
-  const res = await fetch(query ? `/api/runs?${query}` : "/api/runs", {
+  const url = withActiveProjectQuery(
+    query ? `/api/runs?${query}` : "/api/runs",
+    params?.projectSlug
+  );
+  const res = await fetch(url, {
     cache: "no-store",
   });
   return parseJsonOrThrow<RunListResponse>(res);
 }
 
 export async function createEvalRunBff(
-  payload: CreateEvalRunPayload
+  payload: CreateEvalRunPayload,
+  projectSlug?: string
 ): Promise<{ run: EvalRun }> {
-  const res = await fetch("/api/runs", {
+  const res = await fetch(withActiveProjectQuery("/api/runs", projectSlug), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -103,27 +131,35 @@ export async function createEvalRunBff(
 }
 
 export async function fetchRunDetailBff(
-  id: string
+  id: string,
+  projectSlug?: string
 ): Promise<RunDetailResponse> {
   assertValidClientResourceId(id, "run ID");
-  const res = await fetch(`/api/runs/${encodeURIComponent(id)}`, {
-    cache: "no-store",
-  });
+  const res = await fetch(
+    withActiveProjectQuery(`/api/runs/${encodeURIComponent(id)}`, projectSlug),
+    {
+      cache: "no-store",
+    }
+  );
   return parseJsonOrThrow<RunDetailResponse>(res);
 }
 
 export async function fetchSuiteCasesBff(
   suiteSlug: string,
-  version?: string
+  version?: string,
+  projectSlug?: string
 ): Promise<TestCaseListResponse> {
   assertValidClientResourceId(suiteSlug, "suite slug");
   const qs = new URLSearchParams();
   if (version) qs.set("version", version);
   const query = qs.toString();
   const res = await fetch(
-    query
-      ? `/api/suites/${encodeURIComponent(suiteSlug)}/cases?${query}`
-      : `/api/suites/${encodeURIComponent(suiteSlug)}/cases`,
+    withActiveProjectQuery(
+      query
+        ? `/api/suites/${encodeURIComponent(suiteSlug)}/cases?${query}`
+        : `/api/suites/${encodeURIComponent(suiteSlug)}/cases`,
+      projectSlug
+    ),
     { cache: "no-store" }
   );
   return parseJsonOrThrow<TestCaseListResponse>(res);
@@ -142,11 +178,15 @@ export async function createSuiteCaseBff(
     contractType: ContractType;
     jsonSchema: string | null;
     rubric: string;
-  }
+  },
+  projectSlug?: string
 ): Promise<{ item: GoldenTestCase }> {
   assertValidClientResourceId(suiteSlug, "suite slug");
   const res = await fetch(
-    `/api/suites/${encodeURIComponent(suiteSlug)}/cases`,
+    withActiveProjectQuery(
+      `/api/suites/${encodeURIComponent(suiteSlug)}/cases`,
+      projectSlug
+    ),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -158,11 +198,15 @@ export async function createSuiteCaseBff(
 
 export async function importSuiteJsonlBff(
   suiteSlug: string,
-  payload: { jsonl: string; version?: string }
+  payload: { jsonl: string; version?: string },
+  projectSlug?: string
 ): Promise<{ importedCount: number; items: GoldenTestCase[] }> {
   assertValidClientResourceId(suiteSlug, "suite slug");
   const res = await fetch(
-    `/api/suites/${encodeURIComponent(suiteSlug)}/import`,
+    withActiveProjectQuery(
+      `/api/suites/${encodeURIComponent(suiteSlug)}/import`,
+      projectSlug
+    ),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -175,9 +219,10 @@ export async function importSuiteJsonlBff(
 }
 
 export async function saveGatePolicyBff(
-  policy: GatePolicy
+  policy: GatePolicy,
+  projectSlug?: string
 ): Promise<GatePolicy> {
-  const res = await fetch("/api/policies", {
+  const res = await fetch(withActiveProjectQuery("/api/policies", projectSlug), {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(policy),
@@ -212,7 +257,12 @@ export async function switchActiveProjectBff(
   return parseJsonOrThrow<{ activeProject: string; project: ProjectMeta }>(res);
 }
 
-export async function fetchProvidersStatusBff(): Promise<ProvidersStatusResponse> {
-  const res = await fetch("/api/providers/status", { cache: "no-store" });
+export async function fetchProvidersStatusBff(
+  projectSlug?: string
+): Promise<ProvidersStatusResponse> {
+  const res = await fetch(
+    withActiveProjectQuery("/api/providers/status", projectSlug),
+    { cache: "no-store" }
+  );
   return parseJsonOrThrow<ProvidersStatusResponse>(res);
 }

@@ -403,6 +403,7 @@ async def seed_database(
                 evaluated_cases=run_spec["evaluated_cases"],
                 passed_cases=run_spec["passed_cases"],
                 regressed_count=run_spec["regressed_count"],
+                critical_regressed_count=int(run_spec.get("critical_regressed_count", 0)),
                 improved_count=run_spec["improved_count"],
                 pass_rate=run_spec["pass_rate"],
                 pass_rate_delta=run_spec["pass_rate_delta"],

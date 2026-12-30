@@ -5,6 +5,8 @@ import json
 import math
 import re
 import time
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -33,6 +35,12 @@ _NEGATION_WINDOW_RE = re.compile(
     r"\bfabricat\w*\b|\bnon-?existent\b|\bavoid\b)",
     re.IGNORECASE,
 )
+_TRAILING_NEGATION_RE = re.compile(
+    r"^\s*(?:does\s+not\s+exist|doesn't\s+exist|do\s+not\s+exist|is\s+not\s+present|"
+    r"not\s+present|was\s+removed|has\s+been\s+removed|no\s+longer\s+exists?|"
+    r"is\s+missing|does\s+not\s+live|was\s+deleted|is\s+deprecated)\b",
+    re.IGNORECASE,
+)
 _INFO_STRING_RE = re.compile(r"^[A-Za-z0-9_+\-]{0,20}$")
 _MISSING_PROP_RE = re.compile(r"'([^']+)' is a required property")
 _EXTRA_PROP_RE = re.compile(r"\('([^']+)' was unexpected\)")
@@ -55,8 +63,11 @@ def _reject_json_constant(token: str) -> Any:
 
 
 def _extract_markdown_fence(trimmed: str) -> str | None:
-    """Extract content inside outer ``` or ```<lang> fence in O(n) without regex backtracking."""
+    """Extract content inside a single balanced ``` fence in O(n) without regex backtracking."""
     if not trimmed.startswith("```") or not trimmed.endswith("```") or len(trimmed) < 6:
+        return None
+    # Reject outputs containing multiple separate fenced blocks joined by prose.
+    if trimmed.find("```", 3) < len(trimmed) - 3:
         return None
     inner = trimmed[3:-3]
     nl_idx = inner.find("\n")
@@ -252,9 +263,14 @@ def _extract_non_negated_paths(text: str) -> set[str]:
     for match in _REPO_PATH_RE.finditer(text):
         start = max(0, match.start() - 48)
         prefix = text[start : match.start()]
-        # Ignore negated clauses only within the current sentence/line fragment.
+        # Ignore leading or trailing negated clauses within the same sentence/line fragment.
         clause_prefix = re.split(r"[.!?\n;]", prefix)[-1]
         if _NEGATION_WINDOW_RE.search(clause_prefix):
+            continue
+        end = min(len(text), match.end() + 48)
+        suffix = text[match.end() : end]
+        clause_suffix = re.split(r"[.!?\n;]", suffix, maxsplit=1)[0]
+        if _TRAILING_NEGATION_RE.search(clause_suffix):
             continue
         paths.add(match.group(0).lower())
     return paths
@@ -358,6 +374,7 @@ async def _live_judge_score(
     rubric: str,
     output: str,
     client: httpx.AsyncClient | None = None,
+    gemini_pacing_ctx: Callable[[], AbstractAsyncContextManager[None]] | None = None,
 ) -> tuple[float, str] | None:
     """Optional live Gemini judge call; returns None cleanly if unconfigured or unavailable."""
     settings = get_settings()
@@ -405,19 +422,21 @@ async def _live_judge_score(
     try:
         resp: httpx.Response | None = None
         for attempt in range(2):
-            resp = await http_client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json={
-                    "systemInstruction": {"parts": [{"text": system_instruction}]},
-                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.0,
-                        "responseMimeType": "application/json",
+            pacing = gemini_pacing_ctx() if gemini_pacing_ctx is not None else nullcontext()
+            async with pacing:
+                resp = await http_client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json={
+                        "systemInstruction": {"parts": [{"text": system_instruction}]},
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {
+                            "temperature": 0.0,
+                            "responseMimeType": "application/json",
+                        },
                     },
-                },
-                follow_redirects=False,
-            )
+                    follow_redirects=False,
+                )
             if resp.status_code == 429 and attempt == 0:
                 delay = parse_retry_after_seconds(resp.headers.get("Retry-After"), cap_sec=15.0)
                 await asyncio.sleep(delay if delay is not None else 1.5)
@@ -465,6 +484,7 @@ async def grade_case(
     provider_name: str,
     strict_json_schema: bool,
     require_grounded_citations: bool,
+    gemini_pacing_ctx: Callable[[], AbstractAsyncContextManager[None]] | None = None,
 ) -> CaseGradingOutcome:
     """Execute 3-stage deterministic + judge grading pipeline on candidate output."""
     sanitized_output = redact_secrets(output)
@@ -494,6 +514,7 @@ async def grade_case(
             expected_facts=expected_facts,
             rubric=rubric,
             output=sanitized_output,
+            gemini_pacing_ctx=gemini_pacing_ctx,
         )
         if live is not None:
             judge_score, judge_rationale = live

@@ -4,6 +4,7 @@ import asyncio
 import re
 import uuid
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 import redis.asyncio as aioredis
@@ -63,6 +64,7 @@ def build_pr_markdown(
     suite_name: str,
     frontend_base_url: str,
     provider_error_count: int = 0,
+    project_slug: str | None = None,
 ) -> str:
     """Render exact <!-- evalgate:report --> Markdown report matching GatePolicy preview."""
     verdict_header = (
@@ -114,7 +116,7 @@ def build_pr_markdown(
         base_judge_str = "—"
         base_schema_str = "—"
         base_ungrounded_str = "—"
-        base_crit_str = "0"
+        base_crit_str = "—"
         judge_delta = 0.0
 
     pass_ok = (
@@ -212,7 +214,8 @@ def build_pr_markdown(
     ]
 
     app_url = frontend_base_url.rstrip("/")
-    diff_url = f"{app_url}/runs/{run_id_or_slug(run)}"
+    project_qs = f"?project={quote(project_slug, safe='')}" if project_slug else ""
+    diff_url = f"{app_url}/runs/{run_id_or_slug(run)}{project_qs}"
     lines = [
         REPORT_MARKER,
         verdict_header,
@@ -298,7 +301,8 @@ async def sync_run_to_github(
     """Lock per PR, guard against stale commits, and upsert comment/status (or dry-run)."""
     settings = get_settings()
     app_url = settings.frontend_base_url.rstrip("/")
-    target_url = f"{app_url}/runs/{run_id_or_slug(run)}"
+    project_qs = f"?project={quote(project.slug, safe='')}" if project.slug else ""
+    target_url = f"{app_url}/runs/{run_id_or_slug(run)}{project_qs}"
     check_state = "success" if run.verdict == "PASS" else "failure"
     provider_error_count = await _count_provider_errors(db, run.id)
 
@@ -310,6 +314,7 @@ async def sync_run_to_github(
             suite_name=suite_name,
             frontend_base_url=app_url,
             provider_error_count=provider_error_count,
+            project_slug=project.slug,
         )
         return GitHubSyncResult(
             status=run.github_sync_status,
@@ -330,6 +335,7 @@ async def sync_run_to_github(
             suite_name=suite_name,
             frontend_base_url=app_url,
             provider_error_count=provider_error_count,
+            project_slug=project.slug,
         )
         run.github_sync_status = "failed"
         run.github_sync_payload = {
@@ -367,6 +373,7 @@ async def sync_run_to_github(
             suite_name=suite_name,
             frontend_base_url=app_url,
             provider_error_count=provider_error_count,
+            project_slug=project.slug,
         )
 
         if run.verdict == "CANCELLED" or (

@@ -431,7 +431,10 @@ def main() -> int:
         return 1
 
     encoded_run_id = urllib.parse.quote(run_id, safe="")
-    diff_url = f"{frontend_url}/runs/{encoded_run_id}"
+    project_qs = (
+        f"?project={urllib.parse.quote(project_slug, safe='')}" if project_slug else ""
+    )
+    diff_url = f"{frontend_url}/runs/{encoded_run_id}{project_qs}"
     print(f"EvalGate run triggered: {run_id}")
     print(f"Inspect live diff: {diff_url}")
 

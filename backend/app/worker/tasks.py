@@ -33,6 +33,8 @@ logger = structlog.get_logger(__name__)
 
 DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.5, 2.0, 5.0)
 MAX_CASE_TRIES = 4
+MAX_TIMEOUT_TRIES = 2
+MAX_CASE_RETRY_BUDGET_SEC = 55.0
 MAX_RETRY_WAIT_SEC = 30.0
 _GEMINI_PACING_LOCK_KEY = "evalgate:throttle:gemini"
 _RELEASE_PACING_LUA = """
@@ -82,7 +84,7 @@ async def _gemini_pacing_slot(redis_client: aioredis.Redis | None) -> AsyncItera
     try:
         while asyncio.get_running_loop().time() < deadline:
             try:
-                if await redis_client.set(_GEMINI_PACING_LOCK_KEY, token, nx=True, ex=45):
+                if await redis_client.set(_GEMINI_PACING_LOCK_KEY, token, nx=True, ex=60):
                     acquired = True
                     break
             except Exception:
@@ -126,6 +128,7 @@ async def _execute_with_per_case_retries(
     redis_client: aioredis.Redis | None,
 ) -> tuple[bool, Any, str | None]:
     last_err: str | None = None
+    retry_start = time.monotonic()
     for attempt in range(MAX_CASE_TRIES):
         try:
             if run.provider == "gemini":
@@ -164,7 +167,11 @@ async def _execute_with_per_case_retries(
             return True, result, None
         except RetryableProviderError as exc:
             last_err = redact_secrets(str(exc))
-            if attempt + 1 >= MAX_CASE_TRIES:
+            is_timeout = isinstance(exc.__cause__, httpx.TimeoutException)
+            max_attempts = MAX_TIMEOUT_TRIES if is_timeout else MAX_CASE_TRIES
+            if attempt + 1 >= max_attempts:
+                break
+            if (time.monotonic() - retry_start) >= MAX_CASE_RETRY_BUDGET_SEC:
                 break
             if exc.retry_after_sec is not None:
                 bounded_wait = min(MAX_RETRY_WAIT_SEC, max(0.0, exc.retry_after_sec))
@@ -339,6 +346,7 @@ async def run_evaluation(ctx: dict[str, Any], run_id: str) -> str:
                             provider_name=run_snapshot.provider,
                             strict_json_schema=policy.strict_json_schema,
                             require_grounded_citations=policy.require_grounded_citations,
+                            gemini_pacing_ctx=lambda: _gemini_pacing_slot(redis_client),
                         )
                         diff_status = classify_case_diff(base_verdict, outcome.verdict)
                         values: dict[str, Any] = {

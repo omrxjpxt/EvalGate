@@ -503,17 +503,18 @@ async def _handle_import_jsonl(
             continue
 
         try:
+            # Spread defaults first, then overlay raw keys so extra="forbid"
+            # rejects typos like "wegiht" instead of silently dropping them.
             normalized_input = {
+                "category": "rag-grounding",
+                "weight": "Standard",
+                "contextHint": "src/index.ts",
+                "expectedFacts": ["Grounded answer verified against repository files"],
+                "contractType": "Grounded Prose",
+                "rubric": "5: Accurate and grounded.",
+                **obj,
                 "title": title,
                 "question": question,
-                "category": obj.get("category", "rag-grounding"),
-                "weight": obj.get("weight", "Standard"),
-                "contextHint": obj.get("contextHint", "src/index.ts"),
-                "expectedFacts": obj.get("expectedFacts")
-                or ["Grounded answer verified against repository files"],
-                "contractType": obj.get("contractType", "Grounded Prose"),
-                "jsonSchema": obj.get("jsonSchema"),
-                "rubric": obj.get("rubric", "5: Accurate and grounded."),
             }
             req = CreateTestCaseRequest.model_validate(normalized_input)
             schema_obj = _validate_schema_input(

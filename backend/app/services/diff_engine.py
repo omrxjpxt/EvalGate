@@ -103,7 +103,10 @@ def evaluate_run_verdict(
     denom = max(1, total_cases)
     pass_rate = round((passed_cases / denom) * 100.0, 1)
 
-    p95_latency = compute_nearest_rank_p95([r.latency_ms for r in results])
+    # Exclude provider/transport timeout durations from model p95 latency;
+    # failed retry-loop elapsed times stay preserved on eval_results.latency_ms.
+    model_latencies = [r.latency_ms for r in results if not r.provider_error]
+    p95_latency = compute_nearest_rank_p95(model_latencies)
     total_cost = round(sum(float(r.cost_usd) for r in results), 4)
     avg_judge = (
         round(sum(float(r.judge_score) for r in results) / evaluated, 2) if evaluated else 1.0

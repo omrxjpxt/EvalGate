@@ -1,8 +1,8 @@
 # EvalGate — Backend Testing & Verification Strategy
 
 **Test Runners:**
-- **Backend & CLI Gate:** `pytest` (78 tests across 14 modules) + `pytest-asyncio` + `httpx` (`ASGITransport`) + `respx`
-- **Frontend Unit Tests:** Node built-in `node --test` (9 tests across 3 modules compiled via `tsc -p tsconfig.test.json` with zero extra npm dependencies)
+- **Backend & CLI Gate:** `pytest` (87 tests across 15 modules) + `pytest-asyncio` + `httpx` (`ASGITransport`) + `respx`
+- **Frontend Unit Tests:** Node built-in `node --test` (10 tests across 4 modules compiled via `tsc -p tsconfig.test.json` with zero extra npm dependencies)
 **Zero-Spend Guarantee:** All unit, integration, and smoke tests run against `mock-deterministic` and mocked HTTP transports—zero live Gemini/OpenAI or GitHub network calls required in CI.
 
 ---
@@ -24,12 +24,14 @@ backend/tests/
 ├── test_providers_and_openai_compat.py # /providers/status redaction, preflight guards, OpenAI-compat SSRF/local opt-in
 ├── test_batch2_reliability_and_grading.py # Verdict commit isolation, baseline matching, critical regression parity, judge guards
 ├── test_evalgate_gate_cli.py         # PR Gate CLI: project slug header, Actions SSRF lockouts, DNS fail-closed, exit codes
+├── test_p1_p2_bug_fixes.py           # SSE race re-check, 503 enqueue fail-closed, p95 filtering, DISTINCT ON, JSONL strictness, grader edge cases
 ├── test_upgrade3_telemetry.py        # sanitize_provider_error, configVariant alias, provider error vs schema separation
 └── test_upgrade4_gemini_and_judge.py # Live Gemini catalog/pricing, thinking parts, 429 Retry-After, LLM vs heuristic judge
 ```
 
 ```text
 frontend/src/lib/__tests__/
+├── api-client-url.test.ts            # withActiveProjectQuery() URL propagation across client reads & writes
 ├── diff.test.ts                      # prettyFormatIfJson, JSON equivalence, side-by-side hunk alignment
 ├── bff-config.test.ts                # redactSecrets patterns, resource/project slug checks, resolveSafeUpstreamUrl
 └── bff-guards.test.ts                # extractClientIp (EVALGATE_TRUST_PROXY), CSRF origin checks, session token sign/verify
@@ -117,14 +119,14 @@ frontend/src/lib/__tests__/
 ## 5. Verification Commands
 
 ```bash
-# Backend lint, strict typecheck (63 source files), migrations (5), and 78-test pytest suite
+# Backend lint, strict typecheck (64 source files), migrations (5), and 87-test pytest suite
 cd backend
 alembic upgrade head
 .venv/bin/ruff check .
 .venv/bin/mypy app tests
 .venv/bin/pytest -v
 
-# Frontend production audit, unit tests (9), typecheck, ESLint, and Next.js 15 production build
+# Frontend production audit, unit tests (10), typecheck, ESLint, and Next.js 15 production build
 cd ../frontend
 npm audit --omit=dev --audit-level=high
 npm test
